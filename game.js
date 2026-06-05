@@ -24,6 +24,66 @@ function parseCSV(text) {
     });
 }
 
+function parseCosts(text) {
+    const cost = {};
+    if (!text) return cost;
+    const parts = text.split(/[|,]/).map(p => p.trim()).filter(Boolean);
+    for (const part of parts) {
+        const [resource, amountText] = part.split(":").map(s => s.trim());
+        if (!resource) continue;
+        const amount = parseFloat(amountText);
+        if (!Number.isFinite(amount)) continue;
+        cost[resource] = amount;
+    }
+    return cost;
+}
+
+function parseDrops(text) {
+    const drops = {};
+    if (!text) return drops;
+    const parts = text.split(/[|,]/).map(p => p.trim()).filter(Boolean);
+    for (const part of parts) {
+        const [resource, amountText] = part.split(":").map(s => s.trim());
+        if (!resource) continue;
+        const amount = parseFloat(amountText);
+        if (!Number.isFinite(amount)) continue;
+        drops[resource] = amount;
+    }
+    return drops;
+}
+
+function rollDrops(dropDefs) {
+    const results = {};
+    if (!dropDefs) return results;
+    for (const [resource, amount] of Object.entries(dropDefs)) {
+        if (amount <= 0) continue;
+        if (amount > 0 && amount <= 1) {
+            if (Math.random() < amount) results[resource] = 1;
+        } else {
+            results[resource] = Math.max(0, Math.round(amount));
+        }
+    }
+    return results;
+}
+
+function grantDrops(drops) {
+    for (const [resource, amount] of Object.entries(drops)) {
+        resources[resource] = (resources[resource] || 0) + amount;
+    }
+}
+
+const GRID_COLS = 21;
+const GRID_ROWS = 17;
+const HEX_SIZE = 18;
+const HEX_W = HEX_SIZE * Math.sqrt(3);
+const HEX_H = HEX_SIZE * 2;
+const COL_STEP = HEX_W;
+const ROW_STEP = HEX_H * 0.75;
+const HEX_GRID_RADIUS = 8;
+const HEX_GRID_CENTER_COL = 10;
+const HEX_GRID_CENTER_ROW = 8;
+let currentScreen = "farm"; // start on "farm" or "game" for TD map
+
 function showLoadError(message) {
     const canvas = document.getElementById("gameCanvas");
     const ctx = canvas.getContext("2d");
@@ -213,23 +273,301 @@ const farmScreen = document.getElementById("farmScreen");
 const farmCanvas = document.getElementById("farmCanvas");
 const farmCtx = farmCanvas.getContext("2d");
 
-const HEX_SIZE = 20;
-const HEX_W = Math.sqrt(3) * HEX_SIZE;
-const HEX_H = 2 * HEX_SIZE;
-const COL_STEP = HEX_W;
-const ROW_STEP = HEX_H * 0.75;
+function getCanvasCoordinates(event, canvasElement) {
+    const rect = canvasElement.getBoundingClientRect();
+    const scaleX = canvasElement.width / rect.width;
+    const scaleY = canvasElement.height / rect.height;
+    return {
+        x: (event.clientX - rect.left) * scaleX,
+        y: (event.clientY - rect.top) * scaleY
+    };
+}
 
-const GRID_COLS = 21;
-const GRID_ROWS = 17;
+function pointInPolygon(point, polygon) {
+    let inside = false;
+    for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+        const xi = polygon[i].x, yi = polygon[i].y;
+        const xj = polygon[j].x, yj = polygon[j].y;
+        const intersect = ((yi > point.y) !== (yj > point.y)) &&
+            (point.x < (xj - xi) * (point.y - yi) / (yj - yi + 0.000001) + xi);
+        if (intersect) inside = !inside;
+    }
+    return inside;
+}
 
-// Hex-shaped playfield: cube radius from center tile
-const HEX_GRID_RADIUS = 8;
-const HEX_GRID_CENTER_COL = 10;
-const HEX_GRID_CENTER_ROW = 8;
+function findHexAt(px, py) {
+    for (let row = 0; row < GRID_ROWS; row++) {
+        for (let col = 0; col < GRID_COLS; col++) {
+            if (!isInHexGrid(col, row)) continue;
+            const { x, y } = hexToPixel(col, row);
+            const corners = hexCorners(x, y);
+            if (pointInPolygon({ x: px, y: py }, corners)) {
+                return { col, row };
+            }
+        }
+    }
+    return null;
+}
+
+function getTowerAt(col, row) {
+    return towers.find(t => t.col === col && t.row === row);
+}
+
+function spendResources(cost) {
+    for (let [resource, amount] of Object.entries(cost)) {
+        resources[resource] = (resources[resource] || 0) - amount;
+    }
+    updateUI();
+}
+
+function buildTower(type, col, row) {
+    const def = towerDefs[type] && towerDefs[type][1];
+    if (!def) return false;
+    if (!canAfford(def.cost)) return false;
+    spendResources(def.cost);
+    towers.push({
+        type,
+        tier: 1,
+        col,
+        row,
+        damage: def.damage,
+        range: def.range,
+        fireRate: def.fireRate,
+        aoeRadius: def.aoeRadius,
+        aoeDuration: def.aoeDuration,
+        aoeDamageInterval: def.aoeDamageInterval,
+        cooldown: 0,
+        target: null,
+        sporeOnCooldown: false,
+        sporeCooldownStart: 0,
+        activeCloud: null
+    });
+    return true;
+}
+
+function upgradeTower(tower) {
+    const nextDef = towerDefs[tower.type] && towerDefs[tower.type][tower.tier + 1];
+    if (!nextDef) return false;
+    if (!canAfford(nextDef.cost)) return false;
+    spendResources(nextDef.cost);
+    tower.tier++;
+    tower.damage = nextDef.damage;
+    tower.range = nextDef.range;
+    tower.fireRate = nextDef.fireRate;
+    tower.aoeRadius = nextDef.aoeRadius;
+    tower.aoeDuration = nextDef.aoeDuration;
+    tower.aoeDamageInterval = nextDef.aoeDamageInterval;
+    return true;
+}
+
+function scrapTower(tower) {
+    const refund = Math.floor((towerDefs[tower.type][1].cost.gold || 0) * 0.3);
+    resources.gold += refund;
+    towers = towers.filter(t => t !== tower);
+    updateUI();
+}
+
+function useActiveSkill(skillName, px, py) {
+    const def = skillDefs[skillName];
+    if (!def) return false;
+    const now = performance.now();
+    const elapsed = now - activeSkills[skillName].cooldownStart;
+    const ready = elapsed >= def.cooldown;
+    if (!ready) return false;
+    const { x: sx, y: sy } = hexToPixel(ELIAS_COL, ELIAS_ROW);
+    projectiles.push({
+        x: sx,
+        y: sy,
+        sx,
+        sy,
+        tx: px,
+        ty: py,
+        arcHeight: 80,
+        startTime: performance.now(),
+        duration: 600,
+        skill: skillName
+    });
+    activeSkills[skillName].cooldownStart = performance.now();
+    pendingSkill = null;
+    skillMessage.innerText = "";
+    return true;
+}
+
+function setPendingSkill(skillName) {
+    if (!skillDefs[skillName]) return;
+    const def = skillDefs[skillName];
+    const now = performance.now();
+    const ready = now - activeSkills[skillName].cooldownStart >= def.cooldown;
+    if (!ready) return;
+    pendingSkill = skillName;
+    skillMessage.innerText = `Click to target ${skillName}`;
+}
+
+canvas.addEventListener("click", (event) => {
+    if (currentScreen !== "game") return;
+    const pos = getCanvasCoordinates(event, canvas);
+    if (pendingSkill) {
+        useActiveSkill(pendingSkill, pos.x, pos.y);
+        return;
+    }
+
+    if (activeMenu) {
+        const { x: cx, y: cy } = hexToPixel(activeMenu.col, activeMenu.row);
+        if (activeMenu.mode === "slot") {
+            const menuX = cx - MENU_W / 2;
+            const menuY = cy - MENU_H_SLOT - HEX_SIZE;
+            if (pos.x >= menuX && pos.x <= menuX + MENU_W && pos.y >= menuY && pos.y <= menuY + MENU_H_SLOT) {
+                const relY = pos.y - menuY;
+                if (relY >= 14 && relY <= 44) {
+                    if (buildTower("catapult", activeMenu.col, activeMenu.row)) activeMenu = null;
+                    return;
+                }
+                if (relY >= 48 && relY <= 78) {
+                    if (buildTower("crossbow", activeMenu.col, activeMenu.row)) activeMenu = null;
+                    return;
+                }
+                if (relY >= 90 && relY <= 120) {
+                    if (buildTower("sporecap", activeMenu.col, activeMenu.row)) activeMenu = null;
+                    return;
+                }
+            }
+        }
+        if (activeMenu.mode === "tower") {
+            const tower = getTowerAt(activeMenu.col, activeMenu.row);
+            if (tower) {
+                const menuH = MENU_ROW3 + 15;
+                const menuX = cx - MENU_W / 2;
+                const menuY = cy - menuH - HEX_SIZE;
+                if (pos.x >= menuX && pos.x <= menuX + MENU_W && pos.y >= menuY && pos.y <= menuY + menuH) {
+                    const relY = pos.y - menuY;
+                    const nextDef = towerDefs[tower.type][tower.tier + 1];
+                    const maxTier = towerDefs[tower.type].maxTier;
+                    if (relY >= 32 && relY <= 72 && nextDef && canAfford(nextDef.cost)) {
+                        if (upgradeTower(tower)) activeMenu = null;
+                        return;
+                    }
+                    if (relY >= 96 && relY <= 126) {
+                        scrapTower(tower);
+                        activeMenu = null;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    const tile = findHexAt(pos.x, pos.y);
+    if (!tile) {
+        activeMenu = null;
+        return;
+    }
+    const tower = getTowerAt(tile.col, tile.row);
+    if (tower) {
+        activeMenu = { col: tile.col, row: tile.row, mode: "tower" };
+        return;
+    }
+    if (isSlotHex(tile.col, tile.row)) {
+        activeMenu = { col: tile.col, row: tile.row, mode: "slot" };
+        return;
+    }
+    activeMenu = null;
+});
+
+window.addEventListener("keydown", (event) => {
+    if (currentScreen !== "game") return;
+    if (event.target && ["INPUT", "TEXTAREA"].includes(event.target.tagName)) return;
+    if (event.key === "1") {
+        setPendingSkill("molotov");
+    } else if (event.key === "2") {
+        setPendingSkill("acid");
+    }
+});
 
 // Center the grid on the canvas
-const ORIGIN_X = canvas.width  / 2 - HEX_GRID_CENTER_COL * HEX_W;
+const ORIGIN_X = canvas.width  / 2 - HEX_GRID_CENTER_COL * COL_STEP;
 const ORIGIN_Y = canvas.height / 2 - HEX_GRID_CENTER_ROW * ROW_STEP;
+
+function offsetToCube(col, row) {
+    const x = col - Math.floor((row - (row & 1)) / 2);
+    const z = row;
+    const y = -x - z;
+    return { x, y, z };
+}
+
+function isInHexGrid(col, row) {
+    const center = offsetToCube(HEX_GRID_CENTER_COL, HEX_GRID_CENTER_ROW);
+    const cell = offsetToCube(col, row);
+    return Math.max(
+        Math.abs(cell.x - center.x),
+        Math.abs(cell.y - center.y),
+        Math.abs(cell.z - center.z)
+    ) <= HEX_GRID_RADIUS;
+}
+
+function hexToPixel(col, row) {
+    return {
+        x: ORIGIN_X + col * COL_STEP + (row & 1 ? HEX_W * 0.5 : 0),
+        y: ORIGIN_Y + row * ROW_STEP
+    };
+}
+
+function hexCorners(x, y) {
+    const corners = [];
+    for (let i = 0; i < 6; i++) {
+        const angle = Math.PI / 180 * (60 * i - 30);
+        corners.push({
+            x: x + HEX_SIZE * Math.cos(angle),
+            y: y + HEX_SIZE * Math.sin(angle)
+        });
+    }
+    return corners;
+}
+
+function drawHex(x, y, fillStyle) {
+    const corners = hexCorners(x, y);
+    ctx.beginPath();
+    ctx.moveTo(corners[0].x, corners[0].y);
+    for (let i = 1; i < 6; i++) ctx.lineTo(corners[i].x, corners[i].y);
+    ctx.closePath();
+    ctx.fillStyle = fillStyle;
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.08)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+}
+
+function isPathHex(col, row) {
+    return path.some(cell => cell.col === col && cell.row === row);
+}
+
+function isSlotHex(col, row) {
+    return towerSlots.some(cell => cell.col === col && cell.row === row);
+}
+
+function drawTileIDs() {
+    ctx.save();
+    ctx.font = "10px Arial";
+    ctx.fillStyle = "rgba(255,255,255,0.4)";
+    ctx.textAlign = "center";
+    for (let row = 0; row < GRID_ROWS; row++) {
+        for (let col = 0; col < GRID_COLS; col++) {
+            if (!isInHexGrid(col, row)) continue;
+            const { x, y } = hexToPixel(col, row);
+            ctx.fillText(`${col},${row}`, x, y + 4);
+        }
+    }
+    ctx.restore();
+}
+
+function applyHexMask() {
+    // Optional mask for the game board; currently a no-op.
+}
+
+function drawElias() {
+    const { x, y } = hexToPixel(ELIAS_COL, ELIAS_ROW);
+    const size = HEX_SIZE * 2.2;
+    ctx.drawImage(eliasImage, x - size / 2, y - size + ELIAS_ANCHOR_OFFSET, size, size);
+}
 
 // Elias stands on a fixed tile adjacent to the fence
 const ELIAS_COL = 18;
@@ -374,6 +712,17 @@ const FARMHOUSE_Y = 200;
 const FARMHOUSE_W = 100;
 const FARMHOUSE_H = 100;
 
+function initFarmPositions() {
+    ROPERY_X = FARMHOUSE_X - 180;
+    ROPERY_Y = FARMHOUSE_Y + 100;
+    GOAT_X = FARMHOUSE_X + 180;
+    GOAT_Y = FARMHOUSE_Y + 100;
+    FARM_FENCE_X = FARMHOUSE_X - 240;
+    FARM_FENCE_Y = FARMHOUSE_Y + 40;
+    DEFEND_BTN_X = FARMHOUSE_X - 20;
+    DEFEND_BTN_Y = FARMHOUSE_Y + 160;
+}
+
 // ─── GAME STATE ───────────────────────────────────────────────────────────────
 let fence = {
     hp: MAX_FENCE_HP,
@@ -391,8 +740,6 @@ let resources = {
     steel: 0,
     milk: 0
 };
-let currentScreen = "farm"; // start on "farm" or "game" for TD map
-
 let wave = 1;
 let betweenWaves = true;
 let waveTimer = 180;
@@ -447,985 +794,6 @@ let workshops = {
 let farmAnimationId = null;
 let farmActiveMenu = null; // { type: "ropery" }
 
-function farmLoop() {
-    if (currentScreen !== "farm") return;
-    updateFarm();
-    drawFarmScreen();
-    farmAnimationId = requestAnimationFrame(farmLoop);
-}
-
-// ─── HEX MATH ─────────────────────────────────────────────────────────────────
-function hexToPixel(col, row) {
-    const x = ORIGIN_X + col * COL_STEP + (row % 2 === 1 ? HEX_W / 2 : 0);
-    const y = ORIGIN_Y + row * ROW_STEP;
-    return { x, y };
-}
-
-// Farm tile positions (tile ID → col/row via GRID_COLS)
-{
-    const _fenceTile  = hexToPixel(130 % GRID_COLS, Math.floor(130 / GRID_COLS));
-    FARM_FENCE_X  = _fenceTile.x;
-    FARM_FENCE_Y  = _fenceTile.y;
-    DEFEND_BTN_X  = _fenceTile.x;
-    DEFEND_BTN_Y  = _fenceTile.y + HEX_SIZE + 6;
-
-    const _roperyTile = hexToPixel(280 % GRID_COLS, Math.floor(280 / GRID_COLS));
-    ROPERY_X = _roperyTile.x;
-    ROPERY_Y = _roperyTile.y + ROPERY_H / 2;
-
-    const _goatTile = hexToPixel(265 % GRID_COLS, Math.floor(265 / GRID_COLS));
-    GOAT_X = _goatTile.x;
-    GOAT_Y = _goatTile.y + GOAT_H / 2;
-}
-// Returns the 6 valid neighbours of a hex in offset coordinates
-function hexNeighbours(col, row) {
-    const isOdd = row % 2 === 1;
-    return [
-        { col: col + 1, row: row },       // right
-        { col: col - 1, row: row },       // left
-        { col: col, row: row - 1 },   // top-right (even) / top-left (odd) — same col
-        { col: col, row: row + 1 },   // bottom
-        { col: col + (isOdd ? 1 : -1), row: row - 1 }, // diagonal up
-        { col: col + (isOdd ? 1 : -1), row: row + 1 }, // diagonal down
-    ].filter(n => n.col >= 0 && n.col < GRID_COLS && n.row >= 0 && n.row < GRID_ROWS);
-}
-
-function areNeighbours(a, b) {
-    return hexNeighbours(a.col, a.row).some(n => n.col === b.col && n.row === b.row);
-}
-
-function hexCorners(cx, cy) {
-    const corners = [];
-    for (let i = 0; i < 6; i++) {
-        const angle = (Math.PI / 180) * (60 * i - 30);
-        corners.push({
-            x: cx + HEX_SIZE * Math.cos(angle),
-            y: cy + HEX_SIZE * Math.sin(angle)
-        });
-    }
-    return corners;
-}
-
-function drawHex(cx, cy, fillColor, strokeColor = "#ffffff22") {
-    const corners = hexCorners(cx, cy);
-    ctx.beginPath();
-    ctx.moveTo(corners[0].x, corners[0].y);
-    for (let i = 1; i < 6; i++) ctx.lineTo(corners[i].x, corners[i].y);
-    ctx.closePath();
-    ctx.fillStyle = fillColor;
-    ctx.fill();
-    ctx.strokeStyle = strokeColor;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-}
-
-function offsetToCube(col, row) {
-    const q = col - (row - (row & 1)) / 2;
-    return { q, r: row, s: -q - row };
-}
-
-const _centerCube = offsetToCube(HEX_GRID_CENTER_COL, HEX_GRID_CENTER_ROW);
-
-function isInHexGrid(col, row) {
-    if (col < 0 || col >= GRID_COLS || row < 0 || row >= GRID_ROWS) return false;
-    const { q, r, s } = offsetToCube(col, row);
-    return Math.max(
-        Math.abs(q - _centerCube.q),
-        Math.abs(r - _centerCube.r),
-        Math.abs(s - _centerCube.s)
-    ) <= HEX_GRID_RADIUS;
-}
-
-function pixelToHex(px, py) {
-    let bestCol = 0, bestRow = 0, bestDist = Infinity;
-    for (let row = 0; row < GRID_ROWS; row++) {
-        for (let col = 0; col < GRID_COLS; col++) {
-            if (!isInHexGrid(col, row)) continue;
-            const { x, y } = hexToPixel(col, row);
-            const d = Math.hypot(px - x, py - y);
-            if (d < bestDist) {
-                bestDist = d;
-                bestCol = col;
-                bestRow = row;
-            }
-        }
-    }
-    return { col: bestCol, row: bestRow };
-}
-
-function isPathHex(col, row) {
-    return path.some(h => h.col === col && h.row === row);
-}
-
-// ─── CANVAS HEX MASK ──────────────────────────────────────────────────────────
-// Clips the entire canvas to a large hexagon shape, hiding the corners.
-function applyHexMask() {
-    // Find the actual pixel extent of all in-grid hex tile corners
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (let row = 0; row < GRID_ROWS; row++) {
-        for (let col = 0; col < GRID_COLS; col++) {
-            if (!isInHexGrid(col, row)) continue;
-            const { x, y } = hexToPixel(col, row);
-            for (const c of hexCorners(x, y)) {
-                minX = Math.min(minX, c.x);
-                minY = Math.min(minY, c.y);
-                maxX = Math.max(maxX, c.x);
-                maxY = Math.max(maxY, c.y);
-            }
-        }
-    }
-
-    const gridCx = (minX + maxX) / 2;
-    const gridCy = (minY + maxY) / 2;
-
-    // Use identical radius for both axes — true regular hexagon
-    // Take the larger of the two half-extents so all tiles fit inside
-    const rx = (maxX - minX) / 2;
-    const ry = (maxY - minY) / 2;
-    // A regular hex with circumradius R has width = R*√3 and height = R*2
-    // Solve for R that fits both: R = max(rx / (√3/2), ry)
-    const radius = Math.max(rx / (Math.sqrt(3) / 2), ry) + 4;
-
-    ctx.beginPath();
-    for (let i = 0; i < 6; i++) {
-        const angle = (Math.PI / 3) * i - Math.PI / 6; // pointy-top orientation
-        const px = gridCx + radius * Math.cos(angle);
-        const py = gridCy + radius * Math.sin(angle);
-        i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
-    }
-    ctx.closePath();
-    ctx.clip();
-}
-
-// ─── PATH (~-shape, left → right) ────────────────────────────────────────────
-// A tilde-like wave: rises, peaks, dips, troughs, rises again across the grid.
-
-function drawTileIDs() {
-    ctx.font = "8px Arial";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    for (let row = 0; row < GRID_ROWS; row++) {
-        for (let col = 0; col < GRID_COLS; col++) {
-            if (!isInHexGrid(col, row)) continue;
-            const { x, y } = hexToPixel(col, row);
-            const id = row * GRID_COLS + col;
-            ctx.fillStyle = "rgba(255,255,255,0.7)";
-            ctx.fillText(id, x, y);
-        }
-    }
-}
-
-function isSlotHex(col, row) {
-    return towerSlots.some(s => s.col === col && s.row === row);
-}
-
-function getSlot(col, row) {
-    return towerSlots.find(s => s.col === col && s.row === row);
-}
-function drawElias() {
-    const { x: cx, y: cy } = hexToPixel(ELIAS_COL, ELIAS_ROW);
-    const ew = HEX_SIZE * 2;
-    const eh = HEX_SIZE * 2.5;
-    // Highlight tile
-    drawHex(cx, cy, "rgba(255,220,100,0.15)");
-    // Sprite — center bottom anchored
-    ctx.drawImage(eliasImage, cx - ew / 2, cy - eh + ELIAS_ANCHOR_OFFSET, ew, eh);
-}
-// ─── WAVES ────────────────────────────────────────────────────────────────────
-function updateWaves() {
-    if (gameOver || gameWon) return;
-
-    // Between waves
-    if (betweenWaves) {
-        if (--waveTimer <= 0) startWave();
-        return;
-    }
-
-    const waveDef = waveDefs[wave - 1];
-    if (!waveDef) return;
-
-    const pulses = waveDef.pulses;
-
-    // All pulses done — check if wave is complete
-    if (currentPulseIndex >= pulses.length) {
-        if (enemies.length === 0) {
-            if (wave >= waveDefs.length) {
-                gameWon = true;
-                return;
-            }
-            betweenWaves = true;
-            wave++;
-            waveTimer = Math.round(waveDef.pulseInterval / (1000 / 60));
-            updateUI();
-        }
-        return;
-    }
-
-    // Waiting between pulses
-    if (waitingForPulse) {
-        if (--pulseTimer <= 0) {
-            waitingForPulse = false;
-            currentUnitIndex = 0;
-        }
-        return;
-    }
-
-    const currentPulse = pulses[currentPulseIndex];
-
-    // All units in this pulse spawned — move to next pulse
-    if (currentUnitIndex >= currentPulse.length) {
-        currentPulseIndex++;
-        if (currentPulseIndex < pulses.length) {
-            waitingForPulse = true;
-            pulseTimer = Math.round(waveDef.pulseInterval / (1000 / 60));
-        }
-        return;
-    }
-
-    // Spawn next unit
-    if (--unitTimer <= 0) {
-        const code = currentPulse[currentUnitIndex];
-        spawnEnemy(code);
-        currentUnitIndex++;
-        unitTimer = Math.round(waveDef.unitInterval / (1000 / 60));
-    }
-}
-
-function startWave() {
-    betweenWaves = false;
-    currentPulseIndex = 0;
-    currentUnitIndex = 0;
-    unitTimer = 0;
-    pulseTimer = 0;
-    waitingForPulse = false;
-    updateUI();
-}
-
-
-// ─── ENEMIES ──────────────────────────────────────────────────────────────────
-function spawnEnemy(code) {
-    const typeMap = {
-        "lu": "lumberjack",
-        "wa": "warden",
-        "ca": "carriage"
-    };
-    const type = typeMap[code];
-    if (!type || !enemyDefs[type]) return;
-
-    const def = enemyDefs[type];
-    const start = hexToPixel(path[0].col, path[0].row);
-    const anchorOffset = (Math.random() * ANCHOR_RANDOM_RANGE * 2) - ANCHOR_RANDOM_RANGE;
-
-    enemies.push({
-        pathIndex: 0,
-        x: start.x,
-        y: start.y,
-        speed: def.speed,
-        hp: def.hp,
-        maxHp: def.hp,
-        damage: def.damage,
-        drops: def.drops,
-        type,
-        dead: false,
-        dying: false,
-        dirX: 1,
-        anchorOffset
-    });
-}
-
-function updateEnemies(dt) {
-    const now = performance.now();
-    const lastTile = path[path.length - 1];
-    const fencePixel = hexToPixel(lastTile.col, lastTile.row);
-
-    for (let enemy of enemies) {
-        // Skip already-dead or dying enemies
-        if (enemy.dead) continue;
-        if (enemy.dying) {
-            if (performance.now() - enemy.dyingStart >= enemy.dyingDuration) {
-                enemy.dead = true;
-            }
-            continue;
-        }
-
-        // If already attacking fence, handle attack logic
-        if (enemy.attackingFence) {
-            if (!enemy.nextAttackTime) {
-                const interval = enemy.type === "warden" ? WARDEN_ATTACK_INTERVAL : LUMBERJACK_ATTACK_INTERVAL;
-                enemy.nextAttackTime = now + interval;
-            }
-            if (now >= enemy.nextAttackTime) {
-                fence.hp -= enemy.damage;
-                fenceFlicker = { active: true, start: performance.now() };
-                spawnHitFeedback(hexToPixel(path[path.length - 1].col, path[path.length - 1].row).x,
-                    hexToPixel(path[path.length - 1].col, path[path.length - 1].row).y - 30,
-                    enemy.damage, "#ff4444");
-                const interval = enemy.type === "warden" ? WARDEN_ATTACK_INTERVAL : LUMBERJACK_ATTACK_INTERVAL;
-                enemy.nextAttackTime = now + interval;
-                updateUI();
-                if (fence.hp <= 0) {
-                    fence.hp = 0;
-                    gameOver = true;
-                }
-            }
-            continue;
-        }
-
-        // Move along path
-        const next = path[enemy.pathIndex + 1];
-        if (!next) {
-            // Reached the fence tile
-            const attackerCount = enemies.filter(e => e.attackingFence).length;
-            if (attackerCount < MAX_FENCE_ATTACKERS) {
-                enemy.attackingFence = true;
-                enemy.x = fencePixel.x;
-                enemy.y = fencePixel.y;
-            } else {
-                // Wait in place — queue behind attackers
-                enemy.waiting = true;
-            }
-            continue;
-        }
-
-        // If waiting, check if a spot opened up
-        if (enemy.waiting) {
-            const attackerCount = enemies.filter(e => e.attackingFence).length;
-            if (attackerCount < MAX_FENCE_ATTACKERS) {
-                enemy.attackingFence = true;
-                enemy.waiting = false;
-                enemy.x = fencePixel.x;
-                enemy.y = fencePixel.y;
-            }
-            continue;
-        }
-
-        const target = hexToPixel(next.col, next.row);
-        const dx = target.x - enemy.x;
-        const dy = target.y - enemy.y;
-        const dist = Math.hypot(dx, dy);
-        enemy.dirX = Math.sign(dx);
-        if (dist < enemy.speed * dt) {
-            enemy.pathIndex++;
-        } else {
-            enemy.x += (dx / dist) * enemy.speed * dt;
-            enemy.y += (dy / dist) * enemy.speed * dt;
-        }
-    }
-
-    // When an attacker dies, remove from attackers so waiting enemies can move up
-    enemies = enemies.filter(e => !e.dead);
-    // Let waiting enemies move up if attacker slots opened
-    const attackerCount = enemies.filter(e => e.attackingFence).length;
-    if (attackerCount < MAX_FENCE_ATTACKERS) {
-        const fencePixel = hexToPixel(lastTile.col, lastTile.row);
-        for (let enemy of enemies) {
-            if (enemy.waiting && enemies.filter(e => e.attackingFence).length < MAX_FENCE_ATTACKERS) {
-                enemy.attackingFence = true;
-                enemy.waiting = false;
-                enemy.x = fencePixel.x;
-                enemy.y = fencePixel.y;
-            }
-        }
-    }
-}
-
-function drawEnemies() {
-    const now = performance.now();
-    for (let enemy of enemies) {
-        const isWarden = enemy.type === "warden";
-        const isCarriage = enemy.type === "carriage";
-        const sw = isWarden ? 52 : isCarriage ? 56 : 40;
-        const sh = isWarden ? 56 : isCarriage ? 48 : 48;
-        const offset = (isWarden ? WARDEN_ANCHOR_OFFSET : isCarriage ? CARRIAGE_ANCHOR_OFFSET : LUMBERJACK_ANCHOR_OFFSET) + (enemy.anchorOffset || 0);
-        const sprite = isWarden ? wardenImage : isCarriage ? carriageImage : lumberjackImage;
-
-        const drawX = enemy.x - sw / 2;
-        const drawY = enemy.y - sh + offset;
-
-        ctx.save();
-
-        // Flicker effect — red tint blinks twice over 400ms
-        if (enemy.flicker) {
-            const flickerElapsed = now - enemy.flickerStart;
-            const flickerDuration = 400;
-            if (flickerElapsed > flickerDuration) {
-                enemy.flicker = false;
-            } else {
-                // Two blinks: sin wave at 2x frequency
-                const blink = Math.sin((flickerElapsed / flickerDuration) * Math.PI * 4);
-                if (blink > 0) {
-                    // Draw to offscreen canvas first
-                    const offscreen = document.createElement("canvas");
-                    offscreen.width = sw;
-                    offscreen.height = sh;
-                    const offCtx = offscreen.getContext("2d");
-
-                    // Draw sprite onto offscreen
-                    if (enemy.dirX < 0) {
-                        offCtx.save();
-                        offCtx.translate(sw, 0);
-                        offCtx.scale(-1, 1);
-                        offCtx.drawImage(sprite, 0, 0, sw, sh);
-                        offCtx.restore();
-                    } else {
-                        offCtx.drawImage(sprite, 0, 0, sw, sh);
-                    }
-
-                    // Apply red tint only to non-transparent pixels
-                    offCtx.globalCompositeOperation = "source-atop";
-                    offCtx.fillStyle = "rgba(255, 0, 0, 0.6)";
-                    offCtx.fillRect(0, 0, sw, sh);
-
-                    // Draw tinted result onto main canvas
-                    ctx.drawImage(offscreen, drawX, drawY);
-                    ctx.restore();
-
-                    // HP bar
-                    ctx.fillStyle = "red";
-                    ctx.fillRect(drawX, drawY - 6, sw, 4);
-                    ctx.fillStyle = isWarden ? "orange" : isCarriage ? "cyan" : "lime";
-                    ctx.fillRect(drawX, drawY - 6, sw * (enemy.hp / enemy.maxHp), 4);
-                    continue;
-                }
-            }
-        }
-        if (enemy.dying) {
-            const elapsed = performance.now() - enemy.dyingStart;
-            const progress = elapsed / enemy.dyingDuration; // 0 → 1
-
-            // Scale: 1 → 1.5 in first 30%, then 1.5 → 0 in remaining 70%
-            let scale;
-            if (progress < 0.3) {
-                scale = 1 + (progress / 0.3) * 0.5; // 1 → 1.5
-            } else {
-                scale = 1.5 * (1 - (progress - 0.3) / 0.7); // 1.5 → 0
-            }
-
-            const centerX = enemy.x;
-            const centerY = enemy.y - sh / 2 + offset;
-
-            ctx.save();
-            ctx.translate(centerX, centerY);
-            ctx.scale(scale, scale);
-            if (enemy.dirX < 0) {
-                ctx.scale(-1, 1);
-                ctx.drawImage(sprite, -sw / 2, -sh / 2, sw, sh);
-            } else {
-                ctx.drawImage(sprite, -sw / 2, -sh / 2, sw, sh);
-            }
-            ctx.restore(); // inner (translate/scale)
-            ctx.restore(); // outer (from line 646)
-            continue;
-        }
-
-        const frameData = getSpriteFrame(enemy);
-
-        if (frameData && !isWarden) {
-            const { config, frameIndex } = frameData;
-            const sx = frameIndex * config.frameWidth;
-            if (enemy.dirX < 0) {
-                ctx.scale(-1, 1);
-                ctx.drawImage(config.sheet, sx, 0, config.frameWidth, config.frameHeight, -drawX - sw, drawY, sw, sh);
-            } else {
-                ctx.drawImage(config.sheet, sx, 0, config.frameWidth, config.frameHeight, drawX, drawY, sw, sh);
-            }
-        } else {
-            if (enemy.dirX < 0) {
-                ctx.scale(-1, 1);
-                ctx.drawImage(sprite, -drawX - sw, drawY, sw, sh);
-            } else {
-                ctx.drawImage(sprite, drawX, drawY, sw, sh);
-            }
-        }
-        ctx.restore();
-
-        // HP bar
-        ctx.fillStyle = "red";
-        ctx.fillRect(drawX, drawY - 6, sw, 4);
-        ctx.fillStyle = isWarden ? "orange" : "lime";
-        ctx.fillRect(drawX, drawY - 6, sw * (enemy.hp / enemy.maxHp), 4);
-    }
-}
-function getSpriteFrame(enemy) {
-    const config = SPRITE_CONFIGS[enemy.type];
-    if (!config || !config.sheet) return null;
-    const now = performance.now();
-    const frameIndex = Math.floor((now / (1000 / config.fps))) % config.frameCount;
-    return { config, frameIndex };
-}
-function parseDrops(dropsStr) {
-    if (!dropsStr) return [];
-    return dropsStr.split("|").map(entry => {
-        const parts = entry.trim().split(":");
-        const type = parts[0].trim();
-        const chance = parseFloat(parts[1]) / 100;
-        const rangeParts = parts[2].split("-");
-        const min = parseInt(rangeParts[0]);
-        const max = parseInt(rangeParts[1] !== undefined ? rangeParts[1] : rangeParts[0]);
-        return { type, chance, min, max };
-    });
-}
-function parseCosts(costStr) {
-    if (!costStr) return {};
-    const result = {};
-    costStr.split("|").forEach(entry => {
-        const parts = entry.trim().split(":");
-        const resource = parts[0].trim();
-        const amount = parseFloat(parts[1]);
-        if (resource && !isNaN(amount)) result[resource] = amount;
-    });
-    return result;
-}
-
-function rollDrops(drops) {
-    const result = {};
-    for (let drop of drops) {
-        if (Math.random() < drop.chance) {
-            const amount = drop.min + Math.floor(Math.random() * (drop.max - drop.min + 1));
-            result[drop.type] = (result[drop.type] || 0) + amount;
-        }
-    }
-    return result;
-}
-function grantDrops(drops) {
-    for (let [type, amount] of Object.entries(drops)) {
-        if (resources.hasOwnProperty(type)) {
-            resources[type] += amount;
-        }
-    }
-    updateUI();
-}
-//---------- floating damage numbers and hit feedback ----------
-function spawnHitFeedback(x, y, amount, color) {
-    floatingNumbers.push({
-        x,
-        y,
-        text: `-${amount}`,
-        color,
-        startTime: performance.now(),
-        duration: 900 // ms
-    });
-}
-
-function triggerFlicker(enemy) {
-    enemy.flicker = true;
-    enemy.flickerStart = performance.now();
-}
-function updateFloatingNumbers() {
-    const now = performance.now();
-    floatingNumbers = floatingNumbers.filter(n => now - n.startTime < n.duration);
-}
-
-function drawFloatingNumbers() {
-    const now = performance.now();
-    for (let n of floatingNumbers) {
-        const elapsed = now - n.startTime;
-        const progress = elapsed / n.duration; // 0 → 1
-        const alpha = 1 - progress;
-        const floatY = n.y - 30 * progress; // floats upward 30px
-
-        ctx.save();
-        ctx.globalAlpha = alpha;
-        ctx.font = "bold 14px Arial";
-        ctx.textAlign = "center";
-        ctx.fillStyle = n.color;
-        ctx.strokeStyle = "rgba(0,0,0,0.6)";
-        ctx.lineWidth = 3;
-        ctx.strokeText(n.text, n.x, floatY);
-        ctx.fillText(n.text, n.x, floatY);
-        ctx.restore();
-    }
-}
-
-// ─── TOWERS ───────────────────────────────────────────────────────────────────
-
-
-canvas.addEventListener("click", (event) => {
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
-    const px = (event.clientX - rect.left) * scaleX;
-    const py = (event.clientY - rect.top) * scaleY;
-    // Check if clicking a plus upgrade icon
-    
-    for (let tower of towers) {
-        const maxTier = towerDefs[tower.type] ? towerDefs[tower.type].maxTier : 1;
-        if (tower.tier >= maxTier) continue;
-        const { x: cx, y: cy } = hexToPixel(tower.col, tower.row);
-        const plusX = cx + HEX_SIZE * 0.6;
-        const plusY = cy - HEX_SIZE * 0.8;
-        if (Math.hypot(px - plusX, py - plusY) <= 10) {
-            const nextDef = towerDefs[tower.type][tower.tier + 1];
-            const upgradeCost = nextDef.cost;
-            if (canAfford(upgradeCost)) {
-                spendResources(upgradeCost);
-                tower.tier++;
-                tower.damage   = nextDef.damage;
-                tower.range    = nextDef.range;
-                tower.fireRate = nextDef.fireRate;
-                messageDisplay.innerText = `${tower.type} upgraded to T${tower.tier}!`;
-                updateUI();
-            } else {
-                messageDisplay.innerText = "Not enough resources!";
-            }
-            return;
-        }
-    }
-    if (pendingSkill) {
-        const def = skillDefs[pendingSkill];
-        const eliasPixel = hexToPixel(ELIAS_COL, ELIAS_ROW);
-        const ELIAS_THROW_OFFSET_X = -10;
-        const ELIAS_THROW_OFFSET_Y = 40;
-
-        const startX = eliasPixel.x + ELIAS_THROW_OFFSET_X;
-        const startY = eliasPixel.y + ELIAS_THROW_OFFSET_Y;
-
-        const PROJECTILE_SPEED = 400; // pixels per second
-        const dist = Math.hypot(px - startX, py - startY);
-        const duration = (dist / PROJECTILE_SPEED) * 1000;
-
-        projectiles.push({
-            skill: pendingSkill,
-            sx: startX,
-            sy: startY,
-            tx: px,
-            ty: py,
-            x: startX,
-            y: startY,
-            startTime: performance.now(),
-            duration,
-            arcHeight: Math.min(dist * 0.3, 120)
-        });
-
-        activeSkills[pendingSkill].cooldownStart = performance.now();
-        pendingSkill = null;
-        skillMessage.innerText = "";
-        return;
-    }
-      
-    // Restart button
-    if ((gameOver || gameWon) &&
-        px >= restartBtn.x && px <= restartBtn.x + restartBtn.w &&
-        py >= restartBtn.y && py <= restartBtn.y + restartBtn.h) {
-        cancelAnimationFrame(animationFrameId);
-        fence = { hp: MAX_FENCE_HP, maxHp: MAX_FENCE_HP, attackers: [] };
-        gameOver = false;
-        gameWon = false;
-        enemies = [];
-        towers = [];
-        dropAnimations = [];
-        sporeClouds = [];
-        bullets = [];
-        splashes = [];
-        projectiles = [];
-        resources = { gold: 200, rope: 0, wood: 0, rock: 0, steel: 0, milk: 0 };
-        wave = 1;
-        betweenWaves = true;
-        waveTimer = 180;
-        currentPulseIndex = 0;
-        currentUnitIndex = 0;
-        unitTimer = 0;
-        pulseTimer = 0;
-        waitingForPulse = false;
-        activeMenu = null;
-        activeSkills = {
-            molotov: { cooldownStart: performance.now(), ready: false },
-            acid: { cooldownStart: performance.now(), ready: false }
-        };
-        pendingSkill = null;
-        floatingNumbers = [];
-        fenceFlicker = { active: false, start: 0 };
-        lastFrameTime = null;
-        farmActiveMenu = null;
-        updateUI();
-        requestAnimationFrame(gameLoop);
-        return;
-    }
-    if ((gameOver || gameWon) &&
-    px >= farmBtn.x && px <= farmBtn.x + farmBtn.w &&
-    py >= farmBtn.y && py <= farmBtn.y + farmBtn.h) {
-    showFarm();
-    return;
-    }   
-    // If a menu is open, check if click is inside it
-    if (activeMenu) {
-        const { x: cx, y: cy } = hexToPixel(activeMenu.col, activeMenu.row);
-        const menuX = cx - MENU_W / 2;
-
-        if (activeMenu.mode === "slot") {
-            const menuY = cy - MENU_H_SLOT - HEX_SIZE;
-            if (px >= menuX && px <= menuX + MENU_W && py >= menuY && py <= menuY + MENU_H_SLOT) {
-                const relY = py - menuY;
-                let type, extraProps = {};
-                if (relY < MENU_H_SLOT / 3) {
-                    type = "catapult";
-                } else if (relY < (MENU_H_SLOT / 3) * 2) {
-                    type = "crossbow";
-                } else {
-                    type = "sporecap";
-                    extraProps = { activeCloud: null, sporeOnCooldown: false };
-                }
-                const def = towerDefs[type][1];
-                if (canAfford(def.cost)) {
-                    towers.push({ type, col: activeMenu.col, row: activeMenu.row,
-                        range: def.range, damage: def.damage, fireRate: def.fireRate,
-                        cooldown: 0, tier: 1, target: null, ...extraProps });
-                    spendResources(def.cost);
-                    messageDisplay.innerText = `${type.charAt(0).toUpperCase() + type.slice(1)} placed!`;
-                    updateUI();
-                } else {
-                    messageDisplay.innerText = "Not enough resources!";
-                }
-            }
-            activeMenu = null;
-            return;
-        }
-
-        if (activeMenu.mode === "tower") {
-            const tower = towers.find(t => t.col === activeMenu.col && t.row === activeMenu.row);
-            if (tower) {
-                const menuH = MENU_ROW3 + 15;
-                const menuY = cy - menuH - HEX_SIZE;
-                if (px >= menuX && px <= menuX + MENU_W && py >= menuY && py <= menuY + menuH) {
-                    const relY = py - menuY;
-                    if (relY >= (MENU_ROW1 + MENU_ROW2) / 2 && relY < (MENU_ROW2 + MENU_ROW3) / 2) {
-                        const maxTier = towerDefs[tower.type].maxTier;
-                        if (tower.tier >= maxTier) {
-                            messageDisplay.innerText = "Already max tier!";
-                        } else {
-                            const nextDef = towerDefs[tower.type][tower.tier + 1];
-                            if (canAfford(nextDef.cost)) {
-                                spendResources(nextDef.cost);
-                                tower.tier++;
-                                tower.damage   = nextDef.damage;
-                                tower.range    = nextDef.range;
-                                tower.fireRate = nextDef.fireRate;
-                                messageDisplay.innerText = `${tower.type} upgraded to T${tower.tier}!`;
-                                updateUI();
-                            } else {
-                                messageDisplay.innerText = "Not enough resources!";
-                            }
-                        }
-                    } else if (relY >= (MENU_ROW2 + MENU_ROW3) / 2) {
-                       const placementCost = towerDefs[tower.type][1].cost;
-                        const refund = Math.floor((placementCost.gold || 0) * 0.3);
-                        resources.gold += refund;
-                        towers = towers.filter(t => t !== tower);
-                        messageDisplay.innerText = `Scrapped! (+${refund}g)`;
-                        updateUI();
-                    }
-                }
-            }
-            activeMenu = null;
-            return;
-        }
-
-        activeMenu = null;
-        return;
-    }
-
-    // No menu open
-    const { col, row } = pixelToHex(px, py);
-    if (!isInHexGrid(col, row)) return;
-    const existingTower = towers.find(t => t.col === col && t.row === row);
-    if (existingTower) {
-        activeMenu = { col, row, mode: "tower", scrapConfirm: false };
-        return;
-    }
-    if (isSlotHex(col, row)) {
-        activeMenu = { col, row, mode: "slot" };
-    }
-});
-canvas.addEventListener("mousemove", (event) => {
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
-    mousePos.x = (event.clientX - rect.left) * scaleX;
-    mousePos.y = (event.clientY - rect.top) * scaleY;
-});
-window.addEventListener("keydown", (e) => {
-    if (gameOver || gameWon) return;
-
-    if (e.key === "1") {
-        const skill = activeSkills["molotov"];
-        const def = skillDefs["molotov"];
-        if (!def) return;
-        const ready = performance.now() - skill.cooldownStart >= def.cooldown;
-        if (ready) {
-            pendingSkill = "molotov";
-            skillMessage.innerText = "Molotov ready — click on the canvas to throw!";
-        } else {
-            skillMessage.innerText = "Molotov is on cooldown!";
-        }
-    }
-
-    if (e.key === "2") {
-        const skill = activeSkills["acid"];
-        const def = skillDefs["acid"];
-        if (!def) return;
-        const ready = performance.now() - skill.cooldownStart >= def.cooldown;
-        if (ready) {
-            pendingSkill = "acid";
-            skillMessage.innerText = "Acid ready — click on the canvas to throw!";
-        } else {
-            skillMessage.innerText = "Acid is on cooldown!";
-        }
-    }
-});
-farmCanvas.addEventListener("click", (event) => {
-    const rect = farmCanvas.getBoundingClientRect();
-    const scaleX = farmCanvas.width / rect.width;
-    const scaleY = farmCanvas.height / rect.height;
-    const px = (event.clientX - rect.left) * scaleX;
-    const py = (event.clientY - rect.top) * scaleY;
-
-    // Ropery — check open menu first (it floats above the building)
-    if (farmActiveMenu && farmActiveMenu.type === "ropery") {
-        const ropery = workshops.ropery;
-        if (!workshopDefs["ropery"]) { farmActiveMenu = null; return; }
-        const maxTier = workshopDefs["ropery"].maxTier;
-        const isMaxTier = ropery.tier >= maxTier;
-        const menuW = 160;
-        const menuH = isMaxTier ? 80 : 120;
-        const menuX = ROPERY_X - menuW / 2;
-        const menuY = ROPERY_Y - ROPERY_H - menuH - 10;
-
-        if (px >= menuX && px <= menuX + menuW &&
-            py >= menuY && py <= menuY + menuH) {
-            const relY = py - menuY;
-            if (!isMaxTier && relY > 30 && relY < 95) {
-                const nextDef = workshopDefs["ropery"][ropery.tier + 1];
-                if (canAfford(nextDef.cost)) {
-                    spendResources(nextDef.cost);
-                    ropery.tier++;
-                    ropery.productionStart = performance.now();
-                    updateFarmUI();
-                    updateUI();
-                }
-            }
-            farmActiveMenu = null;
-            return;
-        }
-    }
-
-    // Ropery building / hex ring click
-    const _roperyCx = ROPERY_X;
-    const _roperyCy = ROPERY_Y - ROPERY_H / 2;
-    const _inRoperyBuilding = px >= ROPERY_X - ROPERY_W / 2 && px <= ROPERY_X + ROPERY_W / 2 &&
-                              py >= ROPERY_Y - ROPERY_H && py <= ROPERY_Y + 30;
-    const _inRoperyHex = workshops.ropery.tier >= 2 &&
-                         Math.hypot(px - _roperyCx, py - _roperyCy) <= 46;
-    if (_inRoperyBuilding || _inRoperyHex) {
-        // Collect stored ropes if any
-        const ropery = workshops.ropery;
-        if (ropery.stored > 0) {
-            resources.rope += ropery.stored;
-            ropery.stored = 0;
-            updateFarmUI();
-            updateUI();
-            farmActiveMenu = null;
-            return;
-        }
-
-        // Open menu
-        farmActiveMenu = { type: "ropery" };
-        return;
-    }
-
-    // Goat — check open menu first
-    if (farmActiveMenu && farmActiveMenu.type === "goat") {
-        const goat = workshops.goat;
-        if (!workshopDefs["goat"]) { farmActiveMenu = null; return; }
-        const maxTier = workshopDefs["goat"].maxTier;
-        const isMaxTier = goat.tier >= maxTier;
-        const menuW = 160;
-        const menuH = isMaxTier ? 80 : 120;
-        const menuX = GOAT_X - menuW / 2;
-        const menuY = GOAT_Y - GOAT_H - menuH - 10;
-
-        if (px >= menuX && px <= menuX + menuW &&
-            py >= menuY && py <= menuY + menuH) {
-            const relY = py - menuY;
-            if (!isMaxTier && relY > 30 && relY < 95) {
-                const nextDef = workshopDefs["goat"][goat.tier + 1];
-                if (canAfford(nextDef.cost)) {
-                    spendResources(nextDef.cost);
-                    goat.tier++;
-                    goat.productionStart = performance.now();
-                    updateFarmUI();
-                    updateUI();
-                }
-            }
-            farmActiveMenu = null;
-            return;
-        }
-    }
-
-    // Goat building click
-    const _goatCx = GOAT_X;
-    const _goatCy = GOAT_Y - GOAT_H / 2;
-    const _inGoatBuilding = px >= GOAT_X - GOAT_W / 2 && px <= GOAT_X + GOAT_W / 2 &&
-                            py >= GOAT_Y - GOAT_H && py <= GOAT_Y + 30;
-    const _inGoatHex = workshops.goat.tier >= 2 &&
-                       Math.hypot(px - _goatCx, py - _goatCy) <= 46;
-    if (_inGoatBuilding || _inGoatHex) {
-        const goat = workshops.goat;
-        if (goat.stored > 0) {
-            resources.milk += goat.stored;
-            goat.stored = 0;
-            updateFarmUI();
-            updateUI();
-            farmActiveMenu = null;
-            return;
-        }
-        farmActiveMenu = { type: "goat" };
-        return;
-    }
-
-    // Click outside menu — close it
-    if (farmActiveMenu) {
-        farmActiveMenu = null;
-        return;
-    }
-
-    // Defend button click
-    if (px >= DEFEND_BTN_X - DEFEND_BTN_W / 2 &&
-        px <= DEFEND_BTN_X + DEFEND_BTN_W / 2 &&
-        py >= DEFEND_BTN_Y &&
-        py <= DEFEND_BTN_Y + DEFEND_BTN_H) {
-        showGame();
-        cancelAnimationFrame(animationFrameId);
-        // reset game state
-        fence = { hp: MAX_FENCE_HP, maxHp: MAX_FENCE_HP, attackers: [] };
-        gameOver = false;
-        gameWon = false;
-        enemies = [];
-        towers = [];
-        bullets = [];
-        splashes = [];
-        projectiles = [];
-        sporeClouds = [];
-        dropAnimations = [];
-        floatingDmgNumbers = [];
-        wave = 1;
-        betweenWaves = true;
-        waveTimer = 180;
-        currentPulseIndex = 0;
-        currentUnitIndex = 0;
-        unitTimer = 0;
-        pulseTimer = 0;
-        waitingForPulse = false;
-        activeMenu = null;
-        activeSkills = {
-            molotov: { cooldownStart: performance.now(), ready: false },
-            acid: { cooldownStart: performance.now(), ready: false }
-        };
-        pendingSkill = null;
-        updateUI();
-        gameLoop();
-        return;
-    }
-});
 function updateProjectiles() {
     const now = performance.now();
     for (let p of projectiles) {
@@ -1885,7 +1253,200 @@ function updateTowers(dt) {
         } 
     } 
     enemies = enemies.filter(e => !e.dead);
-} 
+}
+
+const enemyImages = {
+    lumberjack: lumberjackImage,
+    warden: wardenImage,
+    carriage: carriageImage
+};
+
+function getEnemyTypeFromCode(code) {
+    if (!code) return Object.keys(enemyDefs)[0] || "lumberjack";
+    if (enemyDefs[code]) return code;
+    const lower = code.toLowerCase();
+    for (const type of Object.keys(enemyDefs)) {
+        if (type.toLowerCase() === lower || type.toLowerCase().startsWith(lower)) {
+            return type;
+        }
+    }
+    return Object.keys(enemyDefs)[0] || "lumberjack";
+}
+
+function spawnEnemy(code) {
+    const type = getEnemyTypeFromCode(code);
+    const def = enemyDefs[type];
+    if (!def || !path.length) return;
+    const start = path[0];
+    const pos = hexToPixel(start.col, start.row);
+    enemies.push({
+        type,
+        hp: def.hp,
+        maxHp: def.hp,
+        speed: def.speed || 1,
+        damage: def.damage || 1,
+        drops: def.drops || {},
+        x: pos.x,
+        y: pos.y,
+        pathIndex: 0,
+        dying: false,
+        dead: false,
+        flicker: false,
+        flickerStart: 0
+    });
+}
+
+function updateWaves(dt) {
+    if (wave > waveDefs.length) {
+        if (enemies.length === 0) {
+            gameWon = true;
+        }
+        return;
+    }
+
+    const currentWave = waveDefs[wave - 1];
+    if (!currentWave) return;
+
+    if (betweenWaves) {
+        waveTimer -= dt * 1000;
+        if (waveTimer <= 0) {
+            betweenWaves = false;
+            currentPulseIndex = 0;
+            currentUnitIndex = 0;
+            pulseTimer = 0;
+            unitTimer = 0;
+            waitingForPulse = false;
+        }
+        return;
+    }
+
+    if (currentPulseIndex >= currentWave.pulses.length) {
+        if (enemies.length === 0) {
+            wave++;
+            betweenWaves = true;
+            waveTimer = 180;
+        }
+        return;
+    }
+
+    const pulse = currentWave.pulses[currentPulseIndex];
+    if (!pulse) return;
+
+    if (waitingForPulse) {
+        pulseTimer -= dt * 1000;
+        if (pulseTimer <= 0) {
+            waitingForPulse = false;
+            currentUnitIndex = 0;
+        }
+        return;
+    }
+
+    if (currentUnitIndex >= pulse.length) {
+        waitingForPulse = true;
+        pulseTimer = currentWave.pulseInterval * 1000;
+        return;
+    }
+
+    unitTimer -= dt * 1000;
+    if (unitTimer <= 0) {
+        spawnEnemy(pulse[currentUnitIndex]);
+        currentUnitIndex++;
+        unitTimer = currentWave.unitInterval * 1000;
+    }
+}
+
+function updateEnemies(dt) {
+    for (let enemy of enemies) {
+        if (enemy.dead || enemy.dying) continue;
+        const nextIndex = enemy.pathIndex + 1;
+        if (nextIndex >= path.length) {
+            fence.hp -= enemy.damage;
+            enemy.dead = true;
+            if (fence.hp <= 0) {
+                fence.hp = 0;
+                gameOver = true;
+            }
+            updateUI();
+            continue;
+        }
+        const target = path[nextIndex];
+        const targetPos = hexToPixel(target.col, target.row);
+        const dx = targetPos.x - enemy.x;
+        const dy = targetPos.y - enemy.y;
+        const dist = Math.hypot(dx, dy);
+        const step = enemy.speed * dt;
+        if (dist <= step || dist === 0) {
+            enemy.pathIndex = nextIndex;
+            enemy.x = targetPos.x;
+            enemy.y = targetPos.y;
+        } else {
+            enemy.x += dx / dist * step;
+            enemy.y += dy / dist * step;
+        }
+    }
+    enemies = enemies.filter(e => !e.dead);
+}
+
+function drawEnemies() {
+    for (let enemy of enemies) {
+        const img = enemyImages[enemy.type] || lumberjackImage;
+        const size = HEX_SIZE * 1.6;
+        ctx.save();
+        if (enemy.flicker && performance.now() - enemy.flickerStart < 120) {
+            ctx.globalAlpha = 0.6;
+        }
+        ctx.drawImage(img, enemy.x - size / 2, enemy.y - size + 10, size, size);
+        ctx.restore();
+
+        const barW = 40;
+        const barH = 5;
+        ctx.fillStyle = "#333";
+        ctx.fillRect(enemy.x - barW / 2, enemy.y - size - 10, barW, barH);
+        ctx.fillStyle = "#e25858";
+        ctx.fillRect(enemy.x - barW / 2, enemy.y - size - 10, barW * Math.max(0, enemy.hp / enemy.maxHp), barH);
+        ctx.strokeStyle = "#000";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(enemy.x - barW / 2, enemy.y - size - 10, barW, barH);
+    }
+}
+
+function triggerFlicker(enemy) {
+    enemy.flicker = true;
+    enemy.flickerStart = performance.now();
+    setTimeout(() => {
+        enemy.flicker = false;
+    }, 120);
+}
+
+function spawnHitFeedback(x, y, damage, color) {
+    floatingNumbers.push({
+        x,
+        y,
+        text: `-${damage}`,
+        color: color || "#fff",
+        startTime: performance.now(),
+        duration: 800
+    });
+}
+
+function updateFloatingNumbers() {
+    const now = performance.now();
+    floatingNumbers = floatingNumbers.filter(f => now - f.startTime < f.duration);
+}
+
+function drawFloatingNumbers() {
+    const now = performance.now();
+    for (let num of floatingNumbers) {
+        const elapsed = now - num.startTime;
+        const t = Math.min(elapsed / num.duration, 1);
+        ctx.globalAlpha = 1 - t;
+        ctx.fillStyle = num.color;
+        ctx.font = "bold 14px Arial";
+        ctx.textAlign = "center";
+        ctx.fillText(num.text, num.x, num.y - t * 30);
+        ctx.globalAlpha = 1;
+    }
+}
 
         function drawTowers() {
     for (let tower of towers) {
@@ -2255,387 +1816,6 @@ function updateTowers(dt) {
 
             }
         }
-        function drawFarmScreen() {
-            farmCtx.clearRect(0, 0, farmCanvas.width, farmCanvas.height);
-
-            // Background (outside the hex grid)
-            farmCtx.fillStyle = "#1f2f1f";
-            farmCtx.fillRect(0, 0, farmCanvas.width, farmCanvas.height);
-
-            // Hex grid — same shape and size as the game grid
-            for (let row = 0; row < GRID_ROWS; row++) {
-                for (let col = 0; col < GRID_COLS; col++) {
-                    if (!isInHexGrid(col, row)) continue;
-                    const { x, y } = hexToPixel(col, row);
-                    const corners = hexCorners(x, y);
-                    farmCtx.beginPath();
-                    farmCtx.moveTo(corners[0].x, corners[0].y);
-                    for (let i = 1; i < 6; i++) farmCtx.lineTo(corners[i].x, corners[i].y);
-                    farmCtx.closePath();
-                    farmCtx.fillStyle = "#355e3b";
-                    farmCtx.fill();
-                    farmCtx.strokeStyle = "#ffffff11";
-                    farmCtx.lineWidth = 1;
-                    farmCtx.stroke();
-                }
-            }
-
-            // Farmhouse
-            farmCtx.drawImage(farmhouseImage,
-                FARMHOUSE_X - FARMHOUSE_W / 2,
-                FARMHOUSE_Y - FARMHOUSE_H,
-                FARMHOUSE_W, FARMHOUSE_H);
-
-            // Fence icon on tile 130
-            farmCtx.drawImage(fenceImage, FARM_FENCE_X - 30, FARM_FENCE_Y - 60, 60, 60);
-            farmCtx.fillStyle = "#f0f0d8";
-            farmCtx.font = "bold 13px Arial";
-            farmCtx.textAlign = "center";
-            farmCtx.fillText("West Field", FARM_FENCE_X, FARM_FENCE_Y + 14);
-
-            // Defend button — near west fence
-            farmCtx.fillStyle = "#2d3f2d";
-            farmCtx.strokeStyle = "#4a8f4a";
-            farmCtx.lineWidth = 2;
-            farmCtx.beginPath();
-            farmCtx.roundRect(DEFEND_BTN_X - DEFEND_BTN_W / 2, DEFEND_BTN_Y,
-                DEFEND_BTN_W, DEFEND_BTN_H, 6);
-            farmCtx.fill();
-            farmCtx.stroke();
-            farmCtx.fillStyle = "#f0f0d8";
-            farmCtx.font = "bold 14px Arial";
-            farmCtx.textAlign = "center";
-            farmCtx.fillText("⚔ Defend West Field",
-                DEFEND_BTN_X, DEFEND_BTN_Y + 28);
-
-            // Workshops
-            drawRopery();
-            drawGoat();
-            drawFarmMenu();
-
-            updateFarmUI();
-        }
-        function updateFarmUI() {
-            document.getElementById("farm-gold").innerText  = resources.gold;
-            document.getElementById("farm-rock").innerText  = resources.rock;
-            document.getElementById("farm-wood").innerText  = resources.wood;
-            document.getElementById("farm-rope").innerText  = resources.rope;
-            document.getElementById("farm-steel").innerText = resources.steel;
-            document.getElementById("farm-milk").innerText  = resources.milk;
-        }
-        function updateWorkshop(key) {
-            const now = performance.now();
-            const w = workshops[key];
-            const def = workshopDefs[key] ? workshopDefs[key][w.tier] : null;
-            if (!def) return;
-            if (w.productionStart === null) {
-                w.productionStart = now;
-            } else {
-                const elapsed = now - w.productionStart;
-                if (elapsed >= def.productionTime * 1000) {
-                    w.stored += def.productAmount;
-                    w.productionStart = now;
-                }
-            }
-        }
-        function updateFarm() {
-            updateWorkshop("ropery");
-            updateWorkshop("goat");
-        }
-        function drawFarmMenu() {
-            if (!farmActiveMenu) return;
-
-            if (farmActiveMenu.type === "ropery") {
-                const ropery = workshops.ropery;
-                if (!workshopDefs["ropery"]) return;
-                const maxTier = workshopDefs["ropery"].maxTier;
-                const isMaxTier = ropery.tier >= maxTier;
-                const nextDef = !isMaxTier ? workshopDefs["ropery"][ropery.tier + 1] : null;
-                const canUpgrade = !isMaxTier && canAfford(nextDef.cost);
-
-                const menuW = 160;
-                const menuH = isMaxTier ? 80 : 120;
-                const menuX = ROPERY_X - menuW / 2;
-                const menuY = ROPERY_Y - ROPERY_H - menuH - 10;
-
-                // Background
-                farmCtx.fillStyle = "#1a2a1a";
-                farmCtx.strokeStyle = "#8b6f47";
-                farmCtx.lineWidth = 2;
-                farmCtx.beginPath();
-                farmCtx.roundRect(menuX, menuY, menuW, menuH, 6);
-                farmCtx.fill();
-                farmCtx.stroke();
-
-                farmCtx.font = "bold 11px Arial";
-                farmCtx.textAlign = "left";
-
-                // Row 1: info
-                farmCtx.fillStyle = "#aaa";
-                const def = workshopDefs["ropery"][ropery.tier];
-                farmCtx.fillText(`Ropery T${ropery.tier}  +${def.productAmount} rope/${def.productionTime}s`,
-                    menuX + 10, menuY + 20);
-
-                // Divider
-                farmCtx.strokeStyle = "#444";
-                farmCtx.lineWidth = 1;
-                farmCtx.beginPath();
-                farmCtx.moveTo(menuX + 8, menuY + 28);
-                farmCtx.lineTo(menuX + menuW - 8, menuY + 28);
-                farmCtx.stroke();
-
-                if (isMaxTier) {
-                    farmCtx.fillStyle = "#555";
-                    farmCtx.fillText("⬆ Max tier", menuX + 10, menuY + 50);
-                } else {
-                    // Upgrade option
-                    farmCtx.fillStyle = canUpgrade ? "#f0f0d8" : "#888";
-                    farmCtx.fillText(`⬆ T${ropery.tier + 1}`, menuX + 10, menuY + 50);
-                    // Cost indicators
-                    drawFarmCostList(nextDef.cost, menuX + 10, menuY + 65);
-                    // Stat preview
-                    farmCtx.font = "10px Arial";
-                    farmCtx.fillStyle = "#80ff40";
-                    farmCtx.fillText(`+${nextDef.productAmount} rope/${nextDef.productionTime}s`,
-                        menuX + 10, menuY + 85);
-                    farmCtx.font = "bold 11px Arial";
-
-                    // Divider
-                    farmCtx.strokeStyle = "#444";
-                    farmCtx.lineWidth = 1;
-                    farmCtx.beginPath();
-                    farmCtx.moveTo(menuX + 8, menuY + 93);
-                    farmCtx.lineTo(menuX + menuW - 8, menuY + 93);
-                    farmCtx.stroke();
-
-                    farmCtx.fillStyle = "#aaa";
-                    farmCtx.fillText("Click building to collect", menuX + 10, menuY + 110);
-                }
-            }
-
-            if (farmActiveMenu.type === "goat") {
-                const goat = workshops.goat;
-                if (!workshopDefs["goat"]) return;
-                const maxTier = workshopDefs["goat"].maxTier;
-                const isMaxTier = goat.tier >= maxTier;
-                const nextDef = !isMaxTier ? workshopDefs["goat"][goat.tier + 1] : null;
-                const canUpgrade = !isMaxTier && canAfford(nextDef.cost);
-                const def = workshopDefs["goat"][goat.tier];
-
-                const menuW = 160;
-                const menuH = isMaxTier ? 80 : 120;
-                const menuX = GOAT_X - menuW / 2;
-                const menuY = GOAT_Y - GOAT_H - menuH - 10;
-
-                farmCtx.fillStyle = "#1a2a1a";
-                farmCtx.strokeStyle = "#8b6f47";
-                farmCtx.lineWidth = 2;
-                farmCtx.beginPath();
-                farmCtx.roundRect(menuX, menuY, menuW, menuH, 6);
-                farmCtx.fill();
-                farmCtx.stroke();
-
-                farmCtx.font = "bold 11px Arial";
-                farmCtx.textAlign = "left";
-                farmCtx.fillStyle = "#aaa";
-                farmCtx.fillText(`Goat T${goat.tier}  +${def.productAmount} milk/${def.productionTime}s`,
-                    menuX + 10, menuY + 20);
-
-                farmCtx.strokeStyle = "#444";
-                farmCtx.lineWidth = 1;
-                farmCtx.beginPath();
-                farmCtx.moveTo(menuX + 8, menuY + 28);
-                farmCtx.lineTo(menuX + menuW - 8, menuY + 28);
-                farmCtx.stroke();
-
-                if (isMaxTier) {
-                    farmCtx.fillStyle = "#555";
-                    farmCtx.fillText("⬆ Max tier", menuX + 10, menuY + 50);
-                } else {
-                    farmCtx.fillStyle = canUpgrade ? "#f0f0d8" : "#888";
-                    farmCtx.fillText(`⬆ T${goat.tier + 1}`, menuX + 10, menuY + 50);
-                    drawFarmCostList(nextDef.cost, menuX + 10, menuY + 65);
-                    farmCtx.font = "10px Arial";
-                    farmCtx.fillStyle = "#80ff40";
-                    farmCtx.fillText(`+${nextDef.productAmount} milk/${nextDef.productionTime}s`,
-                        menuX + 10, menuY + 85);
-                    farmCtx.font = "bold 11px Arial";
-                    farmCtx.strokeStyle = "#444";
-                    farmCtx.lineWidth = 1;
-                    farmCtx.beginPath();
-                    farmCtx.moveTo(menuX + 8, menuY + 93);
-                    farmCtx.lineTo(menuX + menuW - 8, menuY + 93);
-                    farmCtx.stroke();
-                    farmCtx.fillStyle = "#aaa";
-                    farmCtx.fillText("Click building to collect", menuX + 10, menuY + 110);
-                }
-            }
-        }
-        function drawFarmCostList(cost, x, y) {
-            let offsetX = 0;
-            for (let [resource, amount] of Object.entries(cost)) {
-                const canPay = (resources[resource] || 0) >= amount;
-                const icon = resourceIcons[resource];
-                if (icon) {
-                    farmCtx.drawImage(icon, x + offsetX, y - 10, 14, 14);
-                    offsetX += 16;
-                }
-                farmCtx.fillStyle = canPay ? "#80ff40" : "#ff4444";
-                farmCtx.font = "10px Arial";
-                farmCtx.textAlign = "left";
-                farmCtx.fillText(`${amount}`, x + offsetX, y);
-                offsetX += 20;
-            }
-        }
-        const TIER_HEX_COLORS = ["", "", "#4fc94f", "#4a8fff", "#c04aff", "#ffd700"];
-
-        function drawRopery() {
-            const now = performance.now();
-            const ropery = workshops.ropery;
-            const def = workshopDefs["ropery"] ? workshopDefs["ropery"][ropery.tier] : null;
-
-            // Tier hex ring (tier 2+)
-            if (ropery.tier >= 2) {
-                const cx = ROPERY_X;
-                const cy = ROPERY_Y - ROPERY_H / 2;
-                const r = 46;
-                const color = TIER_HEX_COLORS[ropery.tier] || "#ffd700";
-                farmCtx.beginPath();
-                for (let i = 0; i < 6; i++) {
-                    const angle = (Math.PI / 3) * i - Math.PI / 6;
-                    const hx = cx + r * Math.cos(angle);
-                    const hy = cy + r * Math.sin(angle);
-                    i === 0 ? farmCtx.moveTo(hx, hy) : farmCtx.lineTo(hx, hy);
-                }
-                farmCtx.closePath();
-                farmCtx.fillStyle = color + "22";
-                farmCtx.fill();
-                farmCtx.strokeStyle = color;
-                farmCtx.lineWidth = 2.5;
-                farmCtx.stroke();
-
-                // Tier digit — same style as tower hexes
-                farmCtx.font = "bold 13px Arial";
-                farmCtx.textAlign = "center";
-                farmCtx.textBaseline = "middle";
-                farmCtx.fillStyle = color;
-                farmCtx.fillText(ropery.tier, cx, cy + r * 0.62);
-                farmCtx.textBaseline = "alphabetic";
-            }
-
-            // Building sprite
-            farmCtx.drawImage(roperyImage,
-                ROPERY_X - ROPERY_W / 2,
-                ROPERY_Y - ROPERY_H,
-                ROPERY_W, ROPERY_H);
-
-            // Label
-            farmCtx.fillStyle = "#f0f0d8";
-            farmCtx.font = "bold 11px Arial";
-            farmCtx.textAlign = "center";
-            farmCtx.fillText("Ropery", ROPERY_X, ROPERY_Y + 14);
-
-            if (!def) return;
-
-            // Progress bar
-            const barW = 70;
-            const barH = 6;
-            const barX = ROPERY_X - barW / 2;
-            const barY = ROPERY_Y + 20;
-
-            let progress = 0;
-            if (ropery.productionStart !== null) {
-                const elapsed = now - ropery.productionStart;
-                progress = Math.min(elapsed / (def.productionTime * 1000), 1);
-            }
-
-            farmCtx.fillStyle = "#333";
-            farmCtx.fillRect(barX, barY, barW, barH);
-            farmCtx.fillStyle = "#80ff40";
-            farmCtx.fillRect(barX, barY, barW * progress, barH);
-            farmCtx.strokeStyle = "#555";
-            farmCtx.lineWidth = 1;
-            farmCtx.strokeRect(barX, barY, barW, barH);
-
-            // Stored counter
-            if (ropery.stored > 0) {
-                farmCtx.fillStyle = "#ffd700";
-                farmCtx.font = "bold 12px Arial";
-                farmCtx.textAlign = "center";
-                farmCtx.fillText(`🧵 ${ropery.stored}`, ROPERY_X, barY + 20);
-            }
-        }
-        function drawGoat() {
-            const now = performance.now();
-            const goat = workshops.goat;
-            const def = workshopDefs["goat"] ? workshopDefs["goat"][goat.tier] : null;
-
-            // Tier hex ring (tier 2+)
-            if (goat.tier >= 2) {
-                const cx = GOAT_X;
-                const cy = GOAT_Y - GOAT_H / 2;
-                const r = 46;
-                const color = TIER_HEX_COLORS[goat.tier] || "#ffd700";
-                farmCtx.beginPath();
-                for (let i = 0; i < 6; i++) {
-                    const angle = (Math.PI / 3) * i - Math.PI / 6;
-                    const hx = cx + r * Math.cos(angle);
-                    const hy = cy + r * Math.sin(angle);
-                    i === 0 ? farmCtx.moveTo(hx, hy) : farmCtx.lineTo(hx, hy);
-                }
-                farmCtx.closePath();
-                farmCtx.fillStyle = color + "22";
-                farmCtx.fill();
-                farmCtx.strokeStyle = color;
-                farmCtx.lineWidth = 2.5;
-                farmCtx.stroke();
-                farmCtx.font = "bold 13px Arial";
-                farmCtx.textAlign = "center";
-                farmCtx.textBaseline = "middle";
-                farmCtx.fillStyle = color;
-                farmCtx.fillText(goat.tier, cx, cy + r * 0.62);
-                farmCtx.textBaseline = "alphabetic";
-            }
-
-            // Sprite
-            farmCtx.drawImage(goatImage,
-                GOAT_X - GOAT_W / 2,
-                GOAT_Y - GOAT_H,
-                GOAT_W, GOAT_H);
-
-            // Label
-            farmCtx.fillStyle = "#f0f0d8";
-            farmCtx.font = "bold 11px Arial";
-            farmCtx.textAlign = "center";
-            farmCtx.fillText("Goat", GOAT_X, GOAT_Y + 14);
-
-            if (!def) return;
-
-            // Progress bar
-            const barW = 70;
-            const barH = 6;
-            const barX = GOAT_X - barW / 2;
-            const barY = GOAT_Y + 20;
-            let progress = 0;
-            if (goat.productionStart !== null) {
-                const elapsed = now - goat.productionStart;
-                progress = Math.min(elapsed / (def.productionTime * 1000), 1);
-            }
-            farmCtx.fillStyle = "#333";
-            farmCtx.fillRect(barX, barY, barW, barH);
-            farmCtx.fillStyle = "#80d4ff";
-            farmCtx.fillRect(barX, barY, barW * progress, barH);
-            farmCtx.strokeStyle = "#555";
-            farmCtx.lineWidth = 1;
-            farmCtx.strokeRect(barX, barY, barW, barH);
-
-            if (goat.stored > 0) {
-                farmCtx.fillStyle = "#ffd700";
-                farmCtx.font = "bold 12px Arial";
-                farmCtx.textAlign = "center";
-                farmCtx.fillText(`🥛 ${goat.stored}`, GOAT_X, barY + 20);
-            }
-        }
 
         // ─── GAME LOOP ────────────────────────────────────────────────────────────────
         function gameLoop(timestamp) {
@@ -2699,56 +1879,9 @@ function updateTowers(dt) {
 
        loadLevelData().then(success => {
             if (success) {
+                initFarmPositions();
                 updateUI();
                 showFarm(); // ← start on farm instead of gameLoop()
             }
         });
-
-
-        function fadeTransition(callback) {
-            const overlay = document.createElement("div");
-            overlay.style.cssText = `
-                position: fixed;
-                top: 0; left: 0;
-                width: 100%; height: 100%;
-                background: #000;
-                opacity: 0;
-                transition: opacity 0.4s;
-                z-index: 9999;
-                pointer-events: none;
-            `;
-            document.body.appendChild(overlay);
-            
-            // Fade in
-            requestAnimationFrame(() => {
-                overlay.style.opacity = "1";
-                setTimeout(() => {
-                    callback();
-                    // Fade out
-                    overlay.style.opacity = "0";
-                    setTimeout(() => {
-                        document.body.removeChild(overlay);
-                    }, 400);
-                }, 400);
-            });
-        }
-
-       function showFarm() {
-            fadeTransition(() => {
-                currentScreen = "farm";
-                gameScreen.style.display = "none";
-                farmScreen.style.display = "block";
-                cancelAnimationFrame(farmAnimationId);
-                farmLoop();
-                updateFarmUI();
-            });
-        }
-
-        function showGame() {
-            fadeTransition(() => {
-                currentScreen = "game";
-                cancelAnimationFrame(farmAnimationId);
-                farmScreen.style.display = "none";
-                gameScreen.style.display = "block";
-            });
-        }
+        
