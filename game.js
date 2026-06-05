@@ -1,3 +1,5 @@
+import { parseCosts } from './data.js';
+
 let animationFrameId = null;
 let lastFrameTime = null;
 // ─── GOOGLE SHEETS CONFIG ─────────────────────────────────────────────────────
@@ -965,17 +967,7 @@ function parseDrops(dropsStr) {
         return { type, chance, min, max };
     });
 }
-function parseCosts(costStr) {
-    if (!costStr) return {};
-    const result = {};
-    costStr.split("|").forEach(entry => {
-        const parts = entry.trim().split(":");
-        const resource = parts[0].trim();
-        const amount = parseFloat(parts[1]);
-        if (resource && !isNaN(amount)) result[resource] = amount;
-    });
-    return result;
-}
+// parseCosts — moved to data.js
 
 function rollDrops(drops) {
     const result = {};
