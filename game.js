@@ -1,209 +1,16 @@
-import { parseCosts } from './data.js';
+import {
+    resources, path, towerSlots,
+    enemyDefs, towerDefs, waveDefs, skillDefs, workshopDefs,
+    parseDrops, rollDrops, canAfford, spendResources, grantDrops,
+    loadLevelData,
+    lumberjackImage, catapultImage, wardenImage, carriageImage, crossbowImage,
+    fenceImage, eliasImage, molotovIcon, acidIcon, sporecapImage,
+    roperyImage, goatImage, farmhouseImage,
+    resourceIcons, SPRITE_CONFIGS
+} from './data.js';
 
 let animationFrameId = null;
 let lastFrameTime = null;
-// ─── GOOGLE SHEETS CONFIG ─────────────────────────────────────────────────────
-const SHEET_TABS = {
-    path: "https://docs.google.com/spreadsheets/d/e/2PACX-1vRLux8wUWBie8iABrxq8JzZnOE3UqbfIjr2VnpzR0g-QDhGd2hBoF1rLKwsZY9bSU-cv8Piycw2v_i1/pub?gid=0&single=true&output=csv",
-    slots: "https://docs.google.com/spreadsheets/d/e/2PACX-1vRLux8wUWBie8iABrxq8JzZnOE3UqbfIjr2VnpzR0g-QDhGd2hBoF1rLKwsZY9bSU-cv8Piycw2v_i1/pub?gid=1667184741&single=true&output=csv",
-    enemies: "https://docs.google.com/spreadsheets/d/e/2PACX-1vRLux8wUWBie8iABrxq8JzZnOE3UqbfIjr2VnpzR0g-QDhGd2hBoF1rLKwsZY9bSU-cv8Piycw2v_i1/pub?gid=1237640164&single=true&output=csv",
-    towers: "https://docs.google.com/spreadsheets/d/e/2PACX-1vRLux8wUWBie8iABrxq8JzZnOE3UqbfIjr2VnpzR0g-QDhGd2hBoF1rLKwsZY9bSU-cv8Piycw2v_i1/pub?gid=1295348356&single=true&output=csv",
-    waves: "https://docs.google.com/spreadsheets/d/e/2PACX-1vRLux8wUWBie8iABrxq8JzZnOE3UqbfIjr2VnpzR0g-QDhGd2hBoF1rLKwsZY9bSU-cv8Piycw2v_i1/pub?gid=767042368&single=true&output=csv",
-    activeSkills: "https://docs.google.com/spreadsheets/d/e/2PACX-1vRLux8wUWBie8iABrxq8JzZnOE3UqbfIjr2VnpzR0g-QDhGd2hBoF1rLKwsZY9bSU-cv8Piycw2v_i1/pub?gid=725712595&single=true&output=csv",
-    workshops: "https://docs.google.com/spreadsheets/d/e/2PACX-1vRLux8wUWBie8iABrxq8JzZnOE3UqbfIjr2VnpzR0g-QDhGd2hBoF1rLKwsZY9bSU-cv8Piycw2v_i1/pub?gid=1398188100&single=true&output=csv",
-};
-function sheetURL(tab) {
-    return SHEET_TABS[tab];
-}
-function parseCSV(text) {
-    const lines = text.trim().split("\n").map(l => l.trim()).filter(l => l.length);
-    const headers = lines[0].split(",").map(h => h.trim());
-    return lines.slice(1).map(line => {
-        const values = line.split(",").map(v => v.trim());
-        const obj = {};
-        headers.forEach((h, i) => obj[h] = values[i]);
-        return obj;
-    });
-}
-
-function showLoadError(message) {
-    const canvas = document.getElementById("gameCanvas");
-    const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#1a2a1a";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = "#ff6060";
-    ctx.font = "bold 18px Arial";
-    ctx.textAlign = "center";
-    ctx.fillText("Failed to load level data!", canvas.width / 2, canvas.height / 2 - 20);
-    ctx.fillStyle = "#f0f0d8";
-    ctx.font = "13px Arial";
-    ctx.fillText(message, canvas.width / 2, canvas.height / 2 + 10);
-    ctx.fillText("Check your Google Sheet is published and tab names are correct.", canvas.width / 2, canvas.height / 2 + 35);
-}
-
-const CACHE_KEY = "fpd_levelData_v3";
-const CACHE_TTL = 60 * 60 * 1000; // 1 hour
-
-async function loadLevelData() {
-    const tabs = ["path", "slots", "enemies", "towers", "waves", "activeSkills", "workshops"];
-
-    // Try cache first
-    try {
-        const cached = JSON.parse(localStorage.getItem(CACHE_KEY));
-        if (cached && Date.now() - cached.ts < CACHE_TTL) {
-            return applyLevelData(cached.byTab);
-        }
-    } catch (_) {}
-
-    let results;
-    try {
-        results = await Promise.all(tabs.map(tab =>
-            fetch(sheetURL(tab))
-                .then(r => {
-                    if (!r.ok) throw new Error(`Tab "${tab}" returned ${r.status}`);
-                    return r.text();
-                })
-                .then(text => ({ tab, data: parseCSV(text) }))
-        ));
-    } catch (err) {
-        showLoadError(err.message);
-        return false;
-    }
-
-    const byTab = {};
-    for (const { tab, data } of results) {
-        if (!data || data.length === 0) {
-            showLoadError(`Tab "${tab}" is empty or missing.`);
-            return false;
-        }
-        byTab[tab] = data;
-    }
-
-    try { localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), byTab })); } catch (_) {}
-
-    return applyLevelData(byTab);
-}
-
-function applyLevelData(byTab) {
-    // ── Path ──
-    try {
-        path.length = 0;
-        for (const row of byTab.path) {
-            const id = parseInt(row.id);
-            path.push({ col: id % GRID_COLS, row: Math.floor(id / GRID_COLS) });
-        }
-    } catch (e) {
-        showLoadError("Error parsing path tab: " + e.message);
-        return false;
-    }
-
-    // ── Slots ──
-    try {
-        towerSlots.length = 0;
-        for (const row of byTab.slots) {
-            const id = parseInt(row.id);
-            towerSlots.push({ col: id % GRID_COLS, row: Math.floor(id / GRID_COLS) });
-        }
-    } catch (e) {
-        showLoadError("Error parsing slots tab: " + e.message);
-        return false;
-    }
-
-    // ── Enemies ──
-    try {
-        enemyDefs = {};
-        for (const row of byTab.enemies) {
-            enemyDefs[row.type] = {
-                speed:    parseFloat(row.speed),
-                hp:       parseFloat(row.hp),
-                damage:   parseFloat(row.damage),
-                drops:    parseDrops(row.drops)
-            };
-        }
-    } catch (e) {
-        showLoadError("Error parsing enemies tab: " + e.message);
-        return false;
-    }
-
-    // ── Towers ──
-    try {
-        towerDefs = {};
-        for (const row of byTab.towers) {
-            const type = row.type;
-            const tier = parseInt(row.tier);
-            if (!towerDefs[type]) towerDefs[type] = { maxTier: 0 };
-            towerDefs[type][tier] = {
-                cost:              parseCosts(row.cost),
-                damage:            parseFloat(row.damage) || 0,
-                fireRate:          parseFloat(row.fireRate) || 0,
-                range:             parseFloat(row.range) || 0,
-                aoeRadius:         parseFloat(row.aoeRadius) || 0,
-                aoeDuration:       parseFloat(row.aoeDuration) || 0,
-                aoeDamageInterval: parseFloat(row.aoeDamageInterval) || 0,
-                cooldown:          parseFloat(row.cooldown) || 0
-            };
-            if (tier > towerDefs[type].maxTier) towerDefs[type].maxTier = tier;
-        }
-    } catch(e) {
-        showLoadError("Error parsing towers tab: " + e.message);
-        return false;
-    }
-
-    // ── Waves ──
-    try {
-        waveDefs = byTab.waves.map(row => {
-            const pulses = row.array.split("|").map(pulse =>
-                pulse.split(":").map(code => code.trim())
-            );
-            return {
-                wave:          parseInt(row.wave),
-                unitInterval:  parseInt(row.unitInterval),
-                pulseInterval: parseInt(row.pulseInterval),
-                pulses
-            };
-        });
-    } catch(e) {
-        showLoadError("Error parsing waves tab: " + e.message);
-        return false;
-    }
-
-    // ── Active Skills ──
-    try {
-        skillDefs = {};
-        for (const row of byTab.activeSkills) {
-            skillDefs[row.name] = {
-                damage: parseFloat(row.damage),
-                cooldown: parseFloat(row.cooldown),
-                radius: parseFloat(row.radius)
-            };
-        }
-    } catch (e) {
-        showLoadError("Error parsing activeSkills tab: " + e.message);
-        return false;
-    }
-
-    // ── Workshops ──
-    try {
-        workshopDefs = {};
-        for (const row of byTab.workshops) {
-            const type = row.type;
-            const tier = parseInt(row.tier);
-            if (!workshopDefs[type]) workshopDefs[type] = { maxTier: 0 };
-            workshopDefs[type][tier] = {
-                cost:           parseCosts(row.cost),
-                product:        row.product.trim(),
-                productAmount:  parseInt(row.productAmount),
-                productionTime: parseInt(row.productionTime)
-            };
-            if (tier > workshopDefs[type].maxTier) workshopDefs[type].maxTier = tier;
-        }
-    } catch(e) {
-        showLoadError("Error parsing workshops tab: " + e.message);
-        return false;
-    }
-
-    return true;
-}
 // ─── HEX GRID SETUP ───────────────────────────────────────────────────────────
 const canvas = document.getElementById("gameCanvas");
 const ctx = canvas.getContext("2d");
@@ -244,53 +51,6 @@ const WARDEN_ATTACK_INTERVAL = 3000;
 const restartBtn = { x: 0, y: 0, w: 160, h: 40 };
 const farmBtn = { x: 0, y: 0, w: 160, h: 40 };
 
-// ─── IMAGES ───────────────────────────────────────────────────────────────────
-const lumberjackImage = new Image();
-lumberjackImage.src = "images/lumberjack.png";
-const catapultImage = new Image();
-catapultImage.src = "images/catapult.png";
-const wardenImage = new Image();
-wardenImage.src = "images/warden.png";
-const carriageImage = new Image();
-carriageImage.src = "images/carriage.png";
-const crossbowImage = new Image();
-crossbowImage.src = "images/crossbowTower.png";
-const fenceImage = new Image();
-fenceImage.src = "images/fence.png";
-const eliasImage = new Image();
-eliasImage.src = "images/elias.png";
-const molotovIcon = new Image();
-molotovIcon.src = "images/molotov.png";
-const acidIcon = new Image();
-acidIcon.src = "images/acid.png";
-const sporecapImage = new Image();
-sporecapImage.src = "images/sporecap.png";
-const goldIcon = new Image();
-goldIcon.src = "images/goldIcon.png";
-const rocksIcon = new Image();
-rocksIcon.src = "images/rocksIcon.png";
-const woodIcon = new Image();
-woodIcon.src = "images/woodIcon.png";
-const metalIcon = new Image();
-metalIcon.src = "images/metalIcon.png";
-const ropeIcon = new Image();
-ropeIcon.src = "images/ropeIcon.png";
-const milkIcon = new Image();
-milkIcon.src = "images/milk.png";
-const resourceIcons = {
-    gold: goldIcon,
-    rock: rocksIcon,
-    wood: woodIcon,
-    steel: metalIcon,
-    rope: ropeIcon,
-    milk: milkIcon
-};
-const roperyImage = new Image();
-roperyImage.src = "images/ropery.png";
-const goatImage = new Image();
-goatImage.src = "images/goat.png";
-const farmhouseImage = new Image();
-farmhouseImage.src = "images/farmhouse.png";
 // Anchor offsets — raise sprite by this many px to compensate for transparent padding
 const LUMBERJACK_ANCHOR_OFFSET = 8;
 const CARRIAGE_ANCHOR_OFFSET = 10;
@@ -301,38 +61,6 @@ const ELIAS_ANCHOR_OFFSET = 60;
 const FENCE_ANCHOR_OFFSET = -6;
 const SPORECAP_ANCHOR_OFFSET = 6;
 const ANCHOR_RANDOM_RANGE = 8;
-
-const lumberjackSheet = new Image();
-lumberjackSheet.src = "images/lumberjack_walk.png";
-
-const SPRITE_CONFIGS = {
-    lumberjack: {
-        sheet: null,        // will be set to lumberjackSheet once loaded
-        frameWidth: 134,     // ← set this to your frame width in pixels
-        frameHeight: 180,    // ← set this to your frame height in pixels
-        frameCount: 6,      // ← number of frames
-        fps: 8              // ← animation speed in frames per second
-    }
-};
-
-lumberjackSheet.onload = () => {
-    SPRITE_CONFIGS.lumberjack.sheet = lumberjackSheet;
-};
-
-//const wardenSheet = new Image();
-//wardenSheet.src = "images/warden_walk.png";
-
-//SPRITE_CONFIGS.warden = {
-//    sheet: null,
-//    frameWidth: 80,
-//    frameHeight: 110,
-//    frameCount: 6,
-//    fps: 6
-//};
-
-//wardenSheet.onload = () => {
-//    SPRITE_CONFIGS.warden.sheet = wardenSheet;
-//};
 
 // ─── UI ELEMENTS ──────────────────────────────────────────────────────────────
 const livesDisplay = document.getElementById("lives");
@@ -385,14 +113,6 @@ let fence = {
 let fenceFlicker = { active: false, start: 0 };
 let gameOver = false;
 let gameWon = false;
-let resources = {
-    gold: 100,
-    rope: 0,
-    wood: 0,
-    rock: 0,
-    steel: 0,
-    milk: 0
-};
 let currentScreen = "farm"; // start on "farm" or "game" for TD map
 
 let wave = 1;
@@ -413,23 +133,14 @@ let towers = [];
 let projectiles = [];
 let splashes = [];
 
-let path = [];
-let towerSlots = [];
-let enemyDefs = {};
-let towerDefs = {};
-let waveDefs = [];
 let floatingNumbers = [];
 let sporeClouds = [];
 let dropAnimations = [];
-
-let skillDefs = {};
 let activeSkills = {
     molotov: { cooldownStart: -Infinity, ready: false },
     acid: { cooldownStart: -Infinity, ready: false }
 };
 let pendingSkill = null; // "molotov" or "acid" — waiting for click on canvas
-
-let workshopDefs = {};
 
 // Workshop instances on the farm
 let workshops = {
@@ -955,38 +666,6 @@ function getSpriteFrame(enemy) {
     const frameIndex = Math.floor((now / (1000 / config.fps))) % config.frameCount;
     return { config, frameIndex };
 }
-function parseDrops(dropsStr) {
-    if (!dropsStr) return [];
-    return dropsStr.split("|").map(entry => {
-        const parts = entry.trim().split(":");
-        const type = parts[0].trim();
-        const chance = parseFloat(parts[1]) / 100;
-        const rangeParts = parts[2].split("-");
-        const min = parseInt(rangeParts[0]);
-        const max = parseInt(rangeParts[1] !== undefined ? rangeParts[1] : rangeParts[0]);
-        return { type, chance, min, max };
-    });
-}
-// parseCosts — moved to data.js
-
-function rollDrops(drops) {
-    const result = {};
-    for (let drop of drops) {
-        if (Math.random() < drop.chance) {
-            const amount = drop.min + Math.floor(Math.random() * (drop.max - drop.min + 1));
-            result[drop.type] = (result[drop.type] || 0) + amount;
-        }
-    }
-    return result;
-}
-function grantDrops(drops) {
-    for (let [type, amount] of Object.entries(drops)) {
-        if (resources.hasOwnProperty(type)) {
-            resources[type] += amount;
-        }
-    }
-    updateUI();
-}
 //---------- floating damage numbers and hit feedback ----------
 function spawnHitFeedback(x, y, amount, color) {
     floatingNumbers.push({
@@ -1110,7 +789,7 @@ canvas.addEventListener("click", (event) => {
         bullets = [];
         splashes = [];
         projectiles = [];
-        resources = { gold: 200, rope: 0, wood: 0, rock: 0, steel: 0, milk: 0 };
+        Object.assign(resources, { gold: 200, rope: 0, wood: 0, rock: 0, steel: 0, milk: 0 });
         wave = 1;
         betweenWaves = true;
         waveTimer = 180;
@@ -1398,7 +1077,7 @@ farmCanvas.addEventListener("click", (event) => {
         projectiles = [];
         sporeClouds = [];
         dropAnimations = [];
-        floatingDmgNumbers = [];
+        floatingNumbers = [];
         wave = 1;
         betweenWaves = true;
         waveTimer = 180;
@@ -1529,19 +1208,6 @@ function drawSporeClouds() {
         ctx.lineWidth = 2;
         ctx.stroke();
     }
-}
-function canAfford(cost) {
-    for (let [resource, amount] of Object.entries(cost)) {
-        if ((resources[resource] || 0) < amount) return false;
-    }
-    return true;
-}
-
-function spendResources(cost) {
-    for (let [resource, amount] of Object.entries(cost)) {
-        resources[resource] = (resources[resource] || 0) - amount;
-    }
-    updateUI();
 }
 function drawCostList(cost, x, y) {
     let offsetX = 0;
@@ -1715,23 +1381,6 @@ function drawUpgradeIndicators() {
         }
     }
 }
-function drawCostList(cost, x, y) {
-    let offsetX = 0;
-    for (let [resource, amount] of Object.entries(cost)) {
-        const canPay = (resources[resource] || 0) >= amount;
-        const icon = resourceIcons[resource];
-        if (icon) {
-            ctx.drawImage(icon, x + offsetX, y - 10, 14, 14);
-            offsetX += 16;
-        }
-        ctx.fillStyle = canPay ? "#80ff40" : "#ff4444";
-        ctx.font = "10px Arial";
-        ctx.textAlign = "left";
-        ctx.fillText(`${amount}`, x + offsetX, y);
-        offsetX += 20;
-    }
-}
-
 function drawFence() {
     const last = path[path.length - 1];
     const { x: cx, y: cy } = hexToPixel(last.col, last.row);
