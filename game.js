@@ -2,13 +2,11 @@
     resources, path, towerSlots,
     enemyDefs, towerDefs, waveDefs, skillDefs, workshopDefs,
     parseDrops, rollDrops, canAfford, spendResources, grantDrops,
-    loadLevelData,
     lumberjackImage, catapultImage, wardenImage, carriageImage, crossbowImage,
     fenceImage, eliasImage, molotovIcon, acidIcon, sporecapImage,
-    roperyImage, goatImage, farmhouseImage,
     resourceIcons, SPRITE_CONFIGS
 } from './data.js';
-import { startFarm, stopFarm } from './farm.js';
+import { showFarm } from './main.js';
 
 let animationFrameId = null;
 let lastFrameTime = null;
@@ -18,8 +16,6 @@ const ctx = canvas.getContext("2d");
 
 canvas.width = 840;
 canvas.height = 540;
-const gameScreen = document.getElementById("gameScreen");
-const farmScreen = document.getElementById("farmScreen");
 
 export const HEX_SIZE = 20;
 const HEX_W = Math.sqrt(3) * HEX_SIZE;
@@ -94,7 +90,6 @@ let fence = {
 let fenceFlicker = { active: false, start: 0 };
 let gameOver = false;
 let gameWon = false;
-let currentScreen = "farm"; // start on "farm" or "game" for TD map
 
 let wave = 1;
 let betweenWaves = true;
@@ -1731,71 +1726,7 @@ function updateTowers(dt) {
             animationFrameId = requestAnimationFrame(gameLoop);
         }
 
-        // Show loading screen then start
-        const loadingCtx = canvas.getContext("2d");
-        loadingCtx.fillStyle = "#1a2a1a";
-        loadingCtx.fillRect(0, 0, canvas.width, canvas.height);
-        loadingCtx.fillStyle = "#f0f0d8";
-        loadingCtx.font = "bold 16px Arial";
-        loadingCtx.textAlign = "center";
-        loadingCtx.fillText("Loading level data...", canvas.width / 2, canvas.height / 2);
-
-       loadLevelData().then(success => {
-            if (success) {
-                updateUI();
-                showFarm(); // ← start on farm instead of gameLoop()
-            }
-        });
-
-
-        function fadeTransition(callback) {
-            const overlay = document.createElement("div");
-            overlay.style.cssText = `
-                position: fixed;
-                top: 0; left: 0;
-                width: 100%; height: 100%;
-                background: #000;
-                opacity: 0;
-                transition: opacity 0.4s;
-                z-index: 9999;
-                pointer-events: none;
-            `;
-            document.body.appendChild(overlay);
-            
-            // Fade in
-            requestAnimationFrame(() => {
-                overlay.style.opacity = "1";
-                setTimeout(() => {
-                    callback();
-                    // Fade out
-                    overlay.style.opacity = "0";
-                    setTimeout(() => {
-                        document.body.removeChild(overlay);
-                    }, 400);
-                }, 400);
-            });
-        }
-
-        function showFarm() {
-            fadeTransition(() => {
-                currentScreen = "farm";
-                gameScreen.style.display = "none";
-                farmScreen.style.display = "block";
-                startFarm(handleDefend);
-            });
-        }
-
-        function showGame() {
-            fadeTransition(() => {
-                currentScreen = "game";
-                stopFarm();
-                farmScreen.style.display = "none";
-                gameScreen.style.display = "block";
-            });
-        }
-
-        function handleDefend() {
-            showGame();
+export function startGame() {
             cancelAnimationFrame(animationFrameId);
             fence = { hp: MAX_FENCE_HP, maxHp: MAX_FENCE_HP, attackers: [] };
             gameOver = false; gameWon = false;
