@@ -6,7 +6,10 @@ const SHEET_TABS = {
     towers: "https://docs.google.com/spreadsheets/d/e/2PACX-1vRLux8wUWBie8iABrxq8JzZnOE3UqbfIjr2VnpzR0g-QDhGd2hBoF1rLKwsZY9bSU-cv8Piycw2v_i1/pub?gid=1295348356&single=true&output=csv",
     waves: "https://docs.google.com/spreadsheets/d/e/2PACX-1vRLux8wUWBie8iABrxq8JzZnOE3UqbfIjr2VnpzR0g-QDhGd2hBoF1rLKwsZY9bSU-cv8Piycw2v_i1/pub?gid=767042368&single=true&output=csv",
     activeSkills: "https://docs.google.com/spreadsheets/d/e/2PACX-1vRLux8wUWBie8iABrxq8JzZnOE3UqbfIjr2VnpzR0g-QDhGd2hBoF1rLKwsZY9bSU-cv8Piycw2v_i1/pub?gid=725712595&single=true&output=csv",
-    workshops: "https://docs.google.com/spreadsheets/d/e/2PACX-1vRLux8wUWBie8iABrxq8JzZnOE3UqbfIjr2VnpzR0g-QDhGd2hBoF1rLKwsZY9bSU-cv8Piycw2v_i1/pub?gid=1398188100&single=true&output=csv",
+    workshops:  "https://docs.google.com/spreadsheets/d/e/2PACX-1vRLux8wUWBie8iABrxq8JzZnOE3UqbfIjr2VnpzR0g-QDhGd2hBoF1rLKwsZY9bSU-cv8Piycw2v_i1/pub?gid=1398188100&single=true&output=csv",
+    fields:     "https://docs.google.com/spreadsheets/d/e/2PACX-1vRLux8wUWBie8iABrxq8JzZnOE3UqbfIjr2VnpzR0g-QDhGd2hBoF1rLKwsZY9bSU-cv8Piycw2v_i1/pub?gid=129511664&single=true&output=csv",
+    terrain:    "https://docs.google.com/spreadsheets/d/e/2PACX-1vRLux8wUWBie8iABrxq8JzZnOE3UqbfIjr2VnpzR0g-QDhGd2hBoF1rLKwsZY9bSU-cv8Piycw2v_i1/pub?gid=1086174210&single=true&output=csv",
+    incursions: "https://docs.google.com/spreadsheets/d/e/2PACX-1vRLux8wUWBie8iABrxq8JzZnOE3UqbfIjr2VnpzR0g-QDhGd2hBoF1rLKwsZY9bSU-cv8Piycw2v_i1/pub?gid=98374197&single=true&output=csv",
 };
 function sheetURL(tab) {
     return SHEET_TABS[tab];
@@ -37,7 +40,7 @@ function showLoadError(message) {
     ctx.fillText("Check your Google Sheet is published and tab names are correct.", canvas.width / 2, canvas.height / 2 + 35);
 }
 
-const CACHE_KEY = "fpd_levelData_v3";
+const CACHE_KEY = "fpd_levelData_v4";
 const CACHE_TTL = 60 * 60 * 1000; // 1 hour
 
 // ─── STATE ────────────────────────────────────────────────────────────────────
@@ -57,6 +60,10 @@ export let towerDefs = {};
 export let waveDefs = [];
 export let skillDefs = {};
 export let workshopDefs = {};
+export let fieldDefs = {};
+export let terrainDefs = {};
+export let incursionDefs = {};
+export let wavesByIncursion = {};
 
 // ─── ASSETS ───────────────────────────────────────────────────────────────────
 export const lumberjackImage = new Image();
@@ -320,30 +327,94 @@ function applyLevelData(byTab) {
         return false;
     }
 
+    // ── Fields ──
+    try {
+        fieldDefs = {};
+        for (const row of byTab.fields) {
+            fieldDefs[row.key] = {
+                name:             row.name,
+                direction:        row.direction,
+                defaultIncursion: row.defaultIncursion,
+                unlocked:         row.unlocked === "true" || row.unlocked === "1",
+                nodes:            []
+            };
+        }
+    } catch(e) {
+        showLoadError("Error parsing fields tab: " + e.message);
+        return false;
+    }
+
+    // ── Terrain ──
+    try {
+        terrainDefs = {};
+        for (const row of byTab.terrain) {
+            const key = row.field;
+            if (!terrainDefs[key]) terrainDefs[key] = { path: [], slots: [] };
+            const hexId = parseInt(row.hexId);
+            if (row.kind === "path")       terrainDefs[key].path.push(hexId);
+            else if (row.kind === "slot")  terrainDefs[key].slots.push(hexId);
+        }
+    } catch(e) {
+        showLoadError("Error parsing terrain tab: " + e.message);
+        return false;
+    }
+
+    // ── Incursions ──
+    try {
+        incursionDefs = {};
+        for (const row of byTab.incursions) {
+            incursionDefs[row.key] = { name: row.name };
+        }
+    } catch(e) {
+        showLoadError("Error parsing incursions tab: " + e.message);
+        return false;
+    }
+
+    // ── Waves by Incursion ──
+    try {
+        wavesByIncursion = {};
+        for (const row of byTab.waves) {
+            const key = row.incursion;
+            if (!wavesByIncursion[key]) wavesByIncursion[key] = [];
+            const pulses = row.array.split("|").map(pulse =>
+                pulse.split(":").map(code => code.trim())
+            );
+            wavesByIncursion[key].push({
+                wave:          parseInt(row.wave),
+                unitInterval:  parseInt(row.unitInterval),
+                pulseInterval: parseInt(row.pulseInterval),
+                pulses
+            });
+        }
+    } catch(e) {
+        showLoadError("Error parsing waves (by incursion): " + e.message);
+        return false;
+    }
+
     return true;
 }
 
 export async function loadLevelData() {
-    const tabs = ["path", "slots", "enemies", "towers", "waves", "activeSkills", "workshops"];
-
-    // Try cache first
-    try {
-        const cached = JSON.parse(localStorage.getItem(CACHE_KEY));
-        if (cached && Date.now() - cached.ts < CACHE_TTL) {
-            return applyLevelData(cached.byTab);
-        }
-    } catch (_) {}
+    const tabs = ["path", "slots", "enemies", "towers", "waves", "activeSkills", "workshops", "fields", "terrain", "incursions"];
 
     let byTab;
     try {
-        byTab = await loadLevelDataFromNetwork(tabs);
-    } catch (err) {
-        showLoadError(err.message);
-        return false;
+        const cached = JSON.parse(localStorage.getItem(CACHE_KEY));
+        if (cached && Date.now() - cached.ts < CACHE_TTL) byTab = cached.byTab;
+    } catch (_) {}
+
+    if (!byTab) {
+        try {
+            byTab = await loadLevelDataFromNetwork(tabs);
+        } catch (err) {
+            showLoadError(err.message);
+            return false;
+        }
+        if (!byTab) return false;
+        try { localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), byTab })); } catch (_) {}
     }
-    if (!byTab) return false;
 
-    try { localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), byTab })); } catch (_) {}
-
-    return applyLevelData(byTab);
+    const ok = applyLevelData(byTab);
+    if (ok) console.log("[Phase0]", { fieldDefs, terrainDefs, incursionDefs, wavesByIncursion });
+    return ok;
 }
