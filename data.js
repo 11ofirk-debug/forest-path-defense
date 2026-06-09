@@ -335,7 +335,7 @@ function applyLevelData(byTab) {
                 name:             row.name,
                 direction:        row.direction,
                 defaultIncursion: row.defaultIncursion,
-                unlocked:         row.unlocked === "true" || row.unlocked === "1",
+                unlocked:         row.unlocked?.toUpperCase() === "TRUE" || row.unlocked === "1",
                 nodes:            []
             };
         }

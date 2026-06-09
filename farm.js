@@ -286,13 +286,31 @@ function drawFarmScreen() {
 function drawFieldFences() {
     for (const [key, pos] of Object.entries(fieldPositions)) {
         farmCtx.save();
-        if (!pos.unlocked) farmCtx.globalAlpha = 0.35;
-        farmCtx.drawImage(fenceImage, pos.x - 30, pos.y - 60, 60, 60);
+        if (pos.unlocked) {
+            // Gold glow ring so it reads as clickable
+            farmCtx.beginPath();
+            farmCtx.arc(pos.x, pos.y - 28, 34, 0, Math.PI * 2);
+            farmCtx.strokeStyle = "#ffd700";
+            farmCtx.lineWidth = 2;
+            farmCtx.stroke();
+            farmCtx.drawImage(fenceImage, pos.x - 30, pos.y - 60, 60, 60);
+            farmCtx.fillStyle = "#f0f0d8";
+            farmCtx.font = "bold 12px Arial";
+            farmCtx.textAlign = "center";
+            farmCtx.fillText(pos.name, pos.x, pos.y + 14);
+        } else {
+            farmCtx.globalAlpha = 0.4;
+            farmCtx.drawImage(fenceImage, pos.x - 30, pos.y - 60, 60, 60);
+            farmCtx.globalAlpha = 1;
+            farmCtx.fillStyle = "#666";
+            farmCtx.font = "bold 12px Arial";
+            farmCtx.textAlign = "center";
+            farmCtx.fillText(pos.name, pos.x, pos.y + 14);
+            farmCtx.fillStyle = "#555";
+            farmCtx.font = "11px Arial";
+            farmCtx.fillText("🔒", pos.x, pos.y - 62);
+        }
         farmCtx.restore();
-        farmCtx.fillStyle = pos.unlocked ? "#f0f0d8" : "#888";
-        farmCtx.font = "bold 12px Arial";
-        farmCtx.textAlign = "center";
-        farmCtx.fillText(pos.name, pos.x, pos.y + 14);
     }
 }
 
