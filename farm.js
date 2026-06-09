@@ -62,8 +62,7 @@ export function startFarm(onDefend) {
     // Tile positions are computed here (runtime) to avoid top-level circular dep
     fieldPositions = {};
     for (const [key, field] of Object.entries(fieldDefs)) {
-        const dir = field.direction.toLowerCase();
-        const tile = DIRECTION_TILES[dir];
+        const tile = DIRECTION_TILES[key.toLowerCase()];
         if (!tile) continue;
         const { x, y } = hexToPixel(tile[0], tile[1]);
         fieldPositions[key] = { x, y, name: field.name, unlocked: field.unlocked, defaultIncursion: field.defaultIncursion };
