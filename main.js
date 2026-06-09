@@ -52,9 +52,9 @@ export function showGame() {
     });
 }
 
-function handleDefend() {
+function handleDefend(fieldKey, incursionKey) {
     showGame();
-    startIncursion("sw", "incur_basic");
+    startIncursion(fieldKey, incursionKey);
 }
 
 // Loading screen

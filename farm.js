@@ -1,5 +1,5 @@
 import {
-    resources, workshopDefs, canAfford, spendResources, resourceIcons,
+    resources, workshopDefs, fieldDefs, canAfford, spendResources, resourceIcons,
     fenceImage, farmhouseImage, roperyImage, goatImage
 } from './data.js';
 
@@ -18,19 +18,26 @@ const ROPERY_W = 70;
 const ROPERY_H = 70;
 const GOAT_W = 70;
 const GOAT_H = 70;
-const DEFEND_BTN_W = 180;
-const DEFEND_BTN_H = 44;
 const FARMHOUSE_X = 400;
 const FARMHOUSE_Y = 200;
 const FARMHOUSE_W = 100;
 const FARMHOUSE_H = 100;
 const TIER_HEX_COLORS = ["", "", "#4fc94f", "#4a8fff", "#c04aff", "#ffd700"];
 
+// Grid tiles at the 6 edges of the hex field (verified in-grid at distance 7–8 from center)
+const DIRECTION_TILES = {
+    n:  [10, 1],
+    ne: [16, 4],
+    se: [16, 12],
+    s:  [10, 15],
+    sw: [4,  12],
+    nw: [4,  4]
+};
+
 // Computed lazily in startFarm (hexToPixel depends on game.js constants)
 let ROPERY_X, ROPERY_Y;
 let GOAT_X, GOAT_Y;
-let FARM_FENCE_X, FARM_FENCE_Y;
-let DEFEND_BTN_X, DEFEND_BTN_Y;
+let fieldPositions = {}; // { fieldKey: { x, y, name, unlocked, defaultIncursion } }
 
 // ─── STATE ────────────────────────────────────────────────────────────────────
 const workshops = {
@@ -53,11 +60,14 @@ export function startFarm(onDefend) {
     _onDefend = onDefend;
 
     // Tile positions are computed here (runtime) to avoid top-level circular dep
-    const _fenceTile = hexToPixel(130 % GRID_COLS, Math.floor(130 / GRID_COLS));
-    FARM_FENCE_X = _fenceTile.x;
-    FARM_FENCE_Y = _fenceTile.y;
-    DEFEND_BTN_X = _fenceTile.x;
-    DEFEND_BTN_Y = _fenceTile.y + HEX_SIZE + 6;
+    fieldPositions = {};
+    for (const [key, field] of Object.entries(fieldDefs)) {
+        const dir = field.direction.toLowerCase();
+        const tile = DIRECTION_TILES[dir];
+        if (!tile) continue;
+        const { x, y } = hexToPixel(tile[0], tile[1]);
+        fieldPositions[key] = { x, y, name: field.name, unlocked: field.unlocked, defaultIncursion: field.defaultIncursion };
+    }
 
     const _roperyTile = hexToPixel(280 % GRID_COLS, Math.floor(280 / GRID_COLS));
     ROPERY_X = _roperyTile.x;
@@ -190,13 +200,13 @@ farmCanvas.addEventListener("click", (event) => {
         return;
     }
 
-    // Defend button click
-    if (px >= DEFEND_BTN_X - DEFEND_BTN_W / 2 &&
-        px <= DEFEND_BTN_X + DEFEND_BTN_W / 2 &&
-        py >= DEFEND_BTN_Y &&
-        py <= DEFEND_BTN_Y + DEFEND_BTN_H) {
-        if (_onDefend) _onDefend();
-        return;
+    // Field fence clicks
+    for (const [key, pos] of Object.entries(fieldPositions)) {
+        if (!pos.unlocked) continue;
+        if (px >= pos.x - 30 && px <= pos.x + 30 && py >= pos.y - 60 && py <= pos.y + 14) {
+            if (_onDefend) _onDefend(key, pos.defaultIncursion);
+            return;
+        }
     }
 });
 
@@ -263,27 +273,7 @@ function drawFarmScreen() {
         FARMHOUSE_Y - FARMHOUSE_H,
         FARMHOUSE_W, FARMHOUSE_H);
 
-    // Fence icon on tile 130
-    farmCtx.drawImage(fenceImage, FARM_FENCE_X - 30, FARM_FENCE_Y - 60, 60, 60);
-    farmCtx.fillStyle = "#f0f0d8";
-    farmCtx.font = "bold 13px Arial";
-    farmCtx.textAlign = "center";
-    farmCtx.fillText("West Field", FARM_FENCE_X, FARM_FENCE_Y + 14);
-
-    // Defend button — near west fence
-    farmCtx.fillStyle = "#2d3f2d";
-    farmCtx.strokeStyle = "#4a8f4a";
-    farmCtx.lineWidth = 2;
-    farmCtx.beginPath();
-    farmCtx.roundRect(DEFEND_BTN_X - DEFEND_BTN_W / 2, DEFEND_BTN_Y,
-        DEFEND_BTN_W, DEFEND_BTN_H, 6);
-    farmCtx.fill();
-    farmCtx.stroke();
-    farmCtx.fillStyle = "#f0f0d8";
-    farmCtx.font = "bold 14px Arial";
-    farmCtx.textAlign = "center";
-    farmCtx.fillText("⚔ Defend West Field",
-        DEFEND_BTN_X, DEFEND_BTN_Y + 28);
+    drawFieldFences();
 
     // Workshops
     drawRopery();
@@ -291,6 +281,19 @@ function drawFarmScreen() {
     drawFarmMenu();
 
     updateFarmUI();
+}
+
+function drawFieldFences() {
+    for (const [key, pos] of Object.entries(fieldPositions)) {
+        farmCtx.save();
+        if (!pos.unlocked) farmCtx.globalAlpha = 0.35;
+        farmCtx.drawImage(fenceImage, pos.x - 30, pos.y - 60, 60, 60);
+        farmCtx.restore();
+        farmCtx.fillStyle = pos.unlocked ? "#f0f0d8" : "#888";
+        farmCtx.font = "bold 12px Arial";
+        farmCtx.textAlign = "center";
+        farmCtx.fillText(pos.name, pos.x, pos.y + 14);
+    }
 }
 
 function drawFarmMenu() {
