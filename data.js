@@ -40,7 +40,7 @@ function showLoadError(message) {
     ctx.fillText("Check your Google Sheet is published and tab names are correct.", canvas.width / 2, canvas.height / 2 + 35);
 }
 
-const CACHE_KEY = "fpd_levelData_v4";
+const CACHE_KEY = "fpd_levelData_v5";
 const CACHE_TTL = 60 * 60 * 1000; // 1 hour
 
 // ─── STATE ────────────────────────────────────────────────────────────────────
