@@ -414,7 +414,5 @@ export async function loadLevelData() {
         try { localStorage.setItem(CACHE_KEY, JSON.stringify({ ts: Date.now(), byTab })); } catch (_) {}
     }
 
-    const ok = applyLevelData(byTab);
-    if (ok) console.log("[Phase0]", { fieldDefs, terrainDefs, incursionDefs, wavesByIncursion });
-    return ok;
+    return applyLevelData(byTab);
 }

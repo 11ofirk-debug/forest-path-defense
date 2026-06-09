@@ -1,6 +1,7 @@
 ﻿import {
     resources, path, towerSlots,
-    enemyDefs, towerDefs, waveDefs, skillDefs, workshopDefs,
+    enemyDefs, towerDefs, skillDefs, workshopDefs,
+    terrainDefs, wavesByIncursion,
     parseDrops, rollDrops, canAfford, spendResources, grantDrops,
     lumberjackImage, catapultImage, wardenImage, carriageImage, crossbowImage,
     fenceImage, eliasImage, molotovIcon, acidIcon, sporecapImage,
@@ -10,6 +11,9 @@ import { showFarm } from './main.js';
 
 let animationFrameId = null;
 let lastFrameTime = null;
+let currentWaves = [];
+let activeFieldKey = "sw";
+let activeIncursionKey = "incur_basic";
 // ─── HEX GRID SETUP ───────────────────────────────────────────────────────────
 const canvas = document.getElementById("gameCanvas");
 const ctx = canvas.getContext("2d");
@@ -289,7 +293,7 @@ function updateWaves() {
         return;
     }
 
-    const waveDef = waveDefs[wave - 1];
+    const waveDef = currentWaves[wave - 1];
     if (!waveDef) return;
 
     const pulses = waveDef.pulses;
@@ -297,7 +301,7 @@ function updateWaves() {
     // All pulses done — check if wave is complete
     if (currentPulseIndex >= pulses.length) {
         if (enemies.length === 0) {
-            if (wave >= waveDefs.length) {
+            if (wave >= currentWaves.length) {
                 gameWon = true;
                 return;
             }
@@ -713,37 +717,8 @@ canvas.addEventListener("click", (event) => {
     if ((gameOver || gameWon) &&
         px >= restartBtn.x && px <= restartBtn.x + restartBtn.w &&
         py >= restartBtn.y && py <= restartBtn.y + restartBtn.h) {
-        cancelAnimationFrame(animationFrameId);
-        fence = { hp: MAX_FENCE_HP, maxHp: MAX_FENCE_HP, attackers: [] };
-        gameOver = false;
-        gameWon = false;
-        enemies = [];
-        towers = [];
-        dropAnimations = [];
-        sporeClouds = [];
-        bullets = [];
-        splashes = [];
-        projectiles = [];
         Object.assign(resources, { gold: 200, rope: 0, wood: 0, rock: 0, steel: 0, milk: 0 });
-        wave = 1;
-        betweenWaves = true;
-        waveTimer = 180;
-        currentPulseIndex = 0;
-        currentUnitIndex = 0;
-        unitTimer = 0;
-        pulseTimer = 0;
-        waitingForPulse = false;
-        activeMenu = null;
-        activeSkills = {
-            molotov: { cooldownStart: performance.now(), ready: false },
-            acid: { cooldownStart: performance.now(), ready: false }
-        };
-        pendingSkill = null;
-        floatingNumbers = [];
-        fenceFlicker = { active: false, start: 0 };
-        lastFrameTime = null;
-        updateUI();
-        requestAnimationFrame(gameLoop);
+        startIncursion(activeFieldKey, activeIncursionKey);
         return;
     }
     if ((gameOver || gameWon) &&
@@ -1618,7 +1593,7 @@ function updateTowers(dt) {
         export function updateUI() {
             livesDisplay.innerText = fence.hp;
             goldDisplay.innerText  = resources.gold;
-            waveDisplay.innerText  = `${wave}/${waveDefs.length}`;
+            waveDisplay.innerText  = `${wave}/${currentWaves.length}`;
             document.getElementById("res-rock").innerText  = resources.rock;
             document.getElementById("res-wood").innerText  = resources.wood;
             document.getElementById("res-rope").innerText  = resources.rope;
@@ -1726,20 +1701,31 @@ function updateTowers(dt) {
             animationFrameId = requestAnimationFrame(gameLoop);
         }
 
-export function startGame() {
-            cancelAnimationFrame(animationFrameId);
-            fence = { hp: MAX_FENCE_HP, maxHp: MAX_FENCE_HP, attackers: [] };
-            gameOver = false; gameWon = false;
-            enemies = []; towers = []; bullets = []; splashes = [];
-            projectiles = []; sporeClouds = []; dropAnimations = []; floatingNumbers = [];
-            wave = 1; betweenWaves = true; waveTimer = 180;
-            currentPulseIndex = 0; currentUnitIndex = 0; unitTimer = 0;
-            pulseTimer = 0; waitingForPulse = false; activeMenu = null;
-            activeSkills = {
-                molotov: { cooldownStart: performance.now(), ready: false },
-                acid:    { cooldownStart: performance.now(), ready: false }
-            };
-            pendingSkill = null;
-            updateUI();
-            gameLoop();
-        }
+export function startIncursion(fieldKey, incursionKey) {
+    activeFieldKey = fieldKey;
+    activeIncursionKey = incursionKey;
+
+    const terrain = terrainDefs[fieldKey];
+    path.length = 0;
+    for (const id of terrain.path) path.push({ col: id % GRID_COLS, row: Math.floor(id / GRID_COLS) });
+    towerSlots.length = 0;
+    for (const id of terrain.slots) towerSlots.push({ col: id % GRID_COLS, row: Math.floor(id / GRID_COLS) });
+
+    currentWaves = wavesByIncursion[incursionKey] || [];
+
+    cancelAnimationFrame(animationFrameId);
+    fence = { hp: MAX_FENCE_HP, maxHp: MAX_FENCE_HP, attackers: [] };
+    gameOver = false; gameWon = false;
+    enemies = []; towers = []; bullets = []; splashes = [];
+    projectiles = []; sporeClouds = []; dropAnimations = []; floatingNumbers = [];
+    wave = 1; betweenWaves = true; waveTimer = 180;
+    currentPulseIndex = 0; currentUnitIndex = 0; unitTimer = 0;
+    pulseTimer = 0; waitingForPulse = false; activeMenu = null;
+    activeSkills = {
+        molotov: { cooldownStart: performance.now(), ready: false },
+        acid:    { cooldownStart: performance.now(), ready: false }
+    };
+    pendingSkill = null; fenceFlicker = { active: false, start: 0 }; lastFrameTime = null;
+    updateUI();
+    gameLoop();
+}

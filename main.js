@@ -1,6 +1,6 @@
 import { loadLevelData } from './data.js';
 import { startFarm, stopFarm } from './farm.js';
-import { startGame, updateUI } from './game.js';
+import { startIncursion, updateUI } from './game.js';
 
 const gameScreen = document.getElementById("gameScreen");
 const farmScreen = document.getElementById("farmScreen");
@@ -54,7 +54,7 @@ export function showGame() {
 
 function handleDefend() {
     showGame();
-    startGame();
+    startIncursion("sw", "incur_basic");
 }
 
 // Loading screen
